@@ -94,6 +94,13 @@ class Workspace {
       id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id),
       title TEXT NOT NULL, base TEXT NOT NULL, target TEXT NOT NULL,
       engine TEXT NOT NULL, created INTEGER NOT NULL)`);
+    if (!columns.some((c) => c.name === 'codex_profile'))
+      this.db.exec('ALTER TABLE tasks ADD COLUMN codex_profile TEXT');
+    this.db
+      .exec(`CREATE TRIGGER IF NOT EXISTS bind_codex_profile AFTER INSERT ON tasks
+      WHEN NEW.engine='codex' AND NEW.codex_profile IS NULL BEGIN
+      UPDATE tasks SET codex_profile=(SELECT value FROM settings WHERE name='codex.activeProfile') WHERE id=NEW.id;
+      END`);
     this.db
       .exec(`CREATE TABLE IF NOT EXISTS git_intents(task TEXT PRIMARY KEY,kind TEXT NOT NULL,plan TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS publications(scope TEXT,kind TEXT,request TEXT,result TEXT,PRIMARY KEY(scope,kind));

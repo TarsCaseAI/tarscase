@@ -62,7 +62,7 @@ class AccountSpaces {
       store.setSetting('workspace.owner', key);
       const runner = new Runner(
         store,
-        (engine, model) => this.command(store, engine, model),
+        (engine, model, task) => this.command(store, engine, model, task),
         () => this.active(key),
         this.onSettled,
         this.slots,
@@ -438,7 +438,7 @@ class MachineClient {
               .all(this.destination)
               .map((r) => r.id)
           : undefined,
-        engines: this.engines(),
+        engines: await this.engines(),
         catalog: projects,
         turns,
         ...(this.liveVersion === 1 && {
@@ -478,7 +478,10 @@ class MachineClient {
         let state = 'accepted',
           detail = '';
         try {
-          this.receive(job);
+          this.receive(
+            job,
+            job.task ? await this.engines(job.task) : data.engines,
+          );
         } catch (e) {
           state = 'failed';
           detail = '执行机器未能接收任务，请检查项目、引擎配置和任务状态。';
@@ -495,7 +498,7 @@ class MachineClient {
       return this.request(...args);
     });
   }
-  receive(job) {
+  receive(job, supported = this.engines()) {
     const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
     if (
       !uuid.test(job.id) ||
@@ -505,7 +508,7 @@ class MachineClient {
       !job.prompt.trim() ||
       job.prompt.length > 64000 ||
       !this.runner ||
-      !this.engines().includes(job.engine)
+      !supported.includes(job.engine)
     )
       throw Error('无效任务。');
     const id = job.task || job.id;

@@ -42,6 +42,15 @@ async function extract(installer, dest) {
       path.join(dir, 'runtime'),
     );
     const env = { ...process.env, TARSCASE_TEST_APP_ASAR: asar };
+    const codex = path.join(path.dirname(asar), 'codex');
+    const version = execFileSync(
+      path.join(codex, 'runtime/bin/codex.exe'),
+      ['--version'],
+      { encoding: 'utf8' },
+    );
+    if (!version.includes('0.172.0'))
+      throw Error('Unexpected packaged Codex version');
+    run(process.execPath, [path.join(codex, 'codex-adapter.mjs'), '--version']);
     run(process.execPath, ['build/packaged-check.cjs'], env);
     run(process.execPath, ['build/bench.cjs'], env);
     run(process.execPath, ['--test', 'test/background.test.cjs'], env);

@@ -3,3 +3,10 @@ Copyright 2026 simpledavid
 
 The original tarscase application is licensed under the Apache License, Version 2.0.
 Electron and its bundled components retain their respective licenses and notices.
+
+Windows x64 distributions include OpenAI Codex 0.172.0 (Apache-2.0).
+The independent Codex ACP adapter is bundled from LodyAI/acp-extension-codex
+(ff3c0f427ef1704727fbf6dedfb9a5cf3cb4b644, Apache-2.0) and LodyAI/acp-extension-core
+(9fc8d81d3bcda55a731d8ceea297b195f09b3109, MIT). tarscase adds a read-only
+automatic review mode and clears the Electron runtime flag at the adapter entry point.
+Upstream license files are included in resources/legal.

@@ -13,16 +13,20 @@
     "start": "electron .",
     "test": "node --test test/*.test.cjs",
     "build:win": "electron-builder --win nsis --x64 --publish never",
-    "pretest": "node build/guard.cjs",
-    "prestart": "node build/guard.cjs",
-    "prebuild:win": "node build/guard.cjs",
+    "pretest": "node build/guard.cjs && node build/codex.cjs",
+    "prestart": "node build/guard.cjs && node build/codex.cjs",
+    "prebuild:win": "node build/guard.cjs && node build/codex.cjs",
     "release:win": "npm test && npm run build:win && node build/installer-check.cjs",
     "maintenance": "node src/maintenance.cjs",
     "postbuild:win": "tar.exe -a -cf dist/tarscase-machine-directory.zip -C server directory.cjs package.json package-lock.json README.md && node build/checksums.cjs"
   },
   "devDependencies": {
+    "@openai/codex": "0.172.0",
     "electron": "44.9.3",
-    "electron-builder": "26.15.3"
+    "electron-builder": "26.15.3",
+    "esbuild": "0.28.2",
+    "tarscase-acp-core-source": "https://codeload.github.com/LodyAI/acp-extension-core/tar.gz/9fc8d81d3bcda55a731d8ceea297b195f09b3109",
+    "tarscase-codex-acp-source": "https://codeload.github.com/LodyAI/acp-extension-codex/tar.gz/ff3c0f427ef1704727fbf6dedfb9a5cf3cb4b644"
   },
   "build": {
     "appId": "dev.simpledavid.tarscase.studio",
@@ -39,6 +43,30 @@
       {
         "from": "build/engine-guard.exe",
         "to": "engine-guard.exe"
+      },
+      {
+        "from": "build/codex-adapter.mjs",
+        "to": "codex/codex-adapter.mjs"
+      },
+      {
+        "from": "node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc",
+        "to": "codex/runtime"
+      },
+      {
+        "from": "node_modules/tarscase-codex-acp-source/LICENSE",
+        "to": "legal/codex-adapter-LICENSE"
+      },
+      {
+        "from": "node_modules/tarscase-acp-core-source/LICENSE",
+        "to": "legal/acp-core-LICENSE"
+      },
+      {
+        "from": "build/codex-LICENSE",
+        "to": "legal/codex-LICENSE"
+      },
+      {
+        "from": "build/codex-NOTICE",
+        "to": "legal/codex-NOTICE"
       }
     ],
     "files": [

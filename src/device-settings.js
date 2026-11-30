@@ -4,6 +4,78 @@ for (const close of document.querySelectorAll('[data-close]'))
 const engineSettings = (() => {
   let profiles = [],
     preferred = 'codex';
+  let loginTask = null,
+    generation = 0,
+    poll;
+  function stopPolling() {
+    generation++;
+    clearTimeout(poll);
+  }
+  function connection(view, version) {
+    if (generation !== version) return;
+    const pending = view.state === 'pending';
+    $('codexConnectionStatus').textContent =
+      view.message ||
+      (pending
+        ? view.code
+          ? '等待你在 OpenAI 完成验证。'
+          : '正在连接 Codex…'
+        : view.method
+          ? '已连接 ' + view.method + (view.local ? '（本机登录）' : '')
+          : '尚未连接 Codex');
+    $('codexCode').textContent = view.code || '';
+    if (loginTask && view.local)
+      $('engineHint').textContent =
+        '此对话沿用本机 Codex 登录。重新连接会更新本机 Codex 的凭据。';
+    $('codexVerification').hidden = !view.code;
+    $('cancelCodex').hidden = !pending;
+    for (const id of [
+      'connectChatGPT',
+      'connectKey',
+      'connectLocal',
+      'codexKey',
+    ])
+      $(id).disabled = pending;
+    if (pending) poll = setTimeout(() => refreshConnection(version), 1200);
+  }
+  async function refreshConnection(version) {
+    try {
+      connection(await api.codexConnection(loginTask), version);
+    } catch (err) {
+      connection({ message: errorText(err) }, version);
+    }
+  }
+  async function connect(method) {
+    stopPolling();
+    const version = generation;
+    const key = $('codexKey').value.trim();
+    $('codexKey').value = '';
+    connection({ state: 'pending' }, version);
+    clearTimeout(poll);
+    try {
+      connection(
+        await api.connectCodex(
+          loginTask,
+          method,
+          method === 'key' ? key : undefined,
+        ),
+        version,
+      );
+    } catch (err) {
+      connection({ message: errorText(err) }, version);
+    }
+  }
+  $('connectChatGPT').onclick = () => connect('chatgpt');
+  $('connectLocal').onclick = () => connect('local');
+  $('connectKey').onclick = () => connect('key');
+  $('visitCodex').onclick = () => action(() => api.openCodexVerification());
+  $('cancelCodex').onclick = () =>
+    action(async () => {
+      stopPolling();
+      const version = generation;
+      await api.cancelCodexConnection();
+      await refreshConnection(version);
+    });
   function modelLabel() {
     const id = $('runEngine').value;
     modelPicker.select(profiles.find((p) => p.id === id));
@@ -13,7 +85,16 @@ const engineSettings = (() => {
     modelLabel();
   }
   function fields() {
+    stopPolling();
     const p = profiles.find((p) => p.id === $('profileEngine').value);
+    $('codexConnect').hidden = !p.managed;
+    $('engineFileField').hidden = $('browseEngine').hidden = !!p.managed;
+    $('connectLocal').hidden = !!loginTask;
+    $('codexKey').value = '';
+    if (p.managed) {
+      connection({}, generation);
+      refreshConnection(generation);
+    }
     $('engineFile').value = p.file;
     $('engineFile').placeholder =
       p.program || (p.id === 'codex' ? 'codex.exe' : 'claude.exe');
@@ -24,14 +105,19 @@ const engineSettings = (() => {
     $('clearKeyField').hidden = !p.hasKey;
     $('keyField').hidden = p.id === 'codex';
     $('engineHint').textContent = {
-      codex: '使用本机已登录的 Codex CLI。',
+      codex: p.managed
+        ? loginTask
+          ? '此连接用于当前对话原来的 Codex 配置。'
+          : 'Codex 随应用安装。新的连接用于之后创建的对话。'
+        : '使用本机已登录的 Codex CLI。',
       claude: '使用本机 Claude Code 登录，或填写 Anthropic API Key。',
       deepseek:
         '使用本机 Claude Code 连接 DeepSeek 官方 API，需要 DeepSeek API Key。',
     }[p.id];
     $('engineStatus').textContent = '';
   }
-  async function open(id) {
+  async function open(id, taskId = null) {
+    loginTask = taskId;
     profiles = await api.engineProfiles();
     $('profileEngine').value = id;
     fields();
@@ -80,6 +166,8 @@ const engineSettings = (() => {
     }
   };
   $('engineSettings').onclose = () => {
+    stopPolling();
+    $('codexKey').value = '';
     $('engineKey').value = '';
   };
   return {
@@ -87,8 +175,13 @@ const engineSettings = (() => {
     modelLabel,
     loadModels,
     preferred: () => preferred,
-    ready: async (id) =>
-      (await api.engineProfiles()).some((p) => p.id === id && p.ready),
+    ready: async (id, taskId) => {
+      const profile = (await api.engineProfiles()).find((p) => p.id === id);
+      return (
+        profile?.ready &&
+        (!profile.managed || !!(await api.codexConnection(taskId)).method)
+      );
+    },
   };
 })();
 

@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const managedCodex = require('./managed-codex.cjs');
 const kinds = ['codex', 'claude', 'deepseek'];
 const modelIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:/\[\]-]{0,119}$/;
 function engineId(value = 'codex') {
@@ -52,9 +53,15 @@ function profile(store, id) {
   const config = saved(store, id);
   const file =
     config.file || (id === 'codex' ? store.getSetting('codex') : '') || '';
-  const program = findProgram(id, file);
+  const program =
+    id === 'codex' && process.platform === 'win32'
+      ? managedCodex.available()
+        ? managedCodex.runtime().binary
+        : ''
+      : findProgram(id, file);
   return {
     id,
+    managed: id === 'codex' && process.platform === 'win32',
     file,
     program,
     model: config.model || '',
@@ -67,6 +74,10 @@ function saveProfile(store, vault, id, input) {
   const model = String(input.model || '').trim(),
     file = String(input.file || '').trim();
   if (model && !modelIdPattern.test(model)) throw Error('模型名称无效。');
+  if (id === 'codex' && process.platform === 'win32') {
+    store.setSetting('engine.codex', JSON.stringify({ model }));
+    return profile(store, id);
+  }
   if (
     file &&
     (!path.isAbsolute(file) ||
@@ -90,11 +101,19 @@ function saveProfile(store, vault, id, input) {
   if (id === 'codex') store.setSetting('codex', file);
   return profile(store, id);
 }
-function command(store, vault, id = 'codex', model) {
+function command(store, vault, id = 'codex', model, task) {
   const p = profile(store, id);
   if (!p.ready) throw Error('请先在执行机器上配置 ' + id + ' 的程序和凭据。');
   const result = { engine: id, file: p.program, model: model || p.model };
-  if (id === 'codex') return result;
+  if (id === 'codex')
+    return {
+      ...result,
+      managed: process.platform === 'win32',
+      home: managedCodex.profileHome(
+        store,
+        task ? task.codex_profile : store.getSetting('codex.activeProfile'),
+      ),
+    };
   const key = saved(store, id).key;
   if (key) {
     const env = { ...process.env };

@@ -643,8 +643,8 @@ async function sendMessage() {
   const engine = task?.engine || $('runEngine').value;
   const permission = permissionMode();
   const modelOptions = modelPicker.snapshot();
-  if (!(await engineSettings.ready(engine))) {
-    await engineSettings.open(engine);
+  if (!(await engineSettings.ready(engine, task?.id))) {
+    await engineSettings.open(engine, task?.id);
     return;
   }
   if (engine === 'deepseek' && chatImages.count())

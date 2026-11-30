@@ -1188,6 +1188,21 @@ select option {
   display: grid;
   gap: 10px;
 }
+#codexConnect {
+  display: grid;
+  gap: 8px;
+}
+#codexConnect p {
+  margin: 0;
+}
+.codex-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#codexCode {
+  user-select: all;
+}
 .settings-dialog label {
   display: grid;
   gap: 5px;

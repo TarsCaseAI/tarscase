@@ -7,30 +7,15 @@ const os = require('node:os');
 const path = require('node:path');
 
 test(
-  'a fresh Windows profile finds the desktop Codex CLI when PATH has no CLI',
+  'Windows uses the bundled Codex even when an obsolete CLI path is saved',
   { skip: process.platform !== 'win32' },
-  (t) => {
-    const root = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'tarscase-desktop-cli-'),
-    );
-    const previousPath = process.env.PATH,
-      previousAppData = process.env.LOCALAPPDATA;
-    t.after(() => {
-      process.env.PATH = previousPath;
-      if (previousAppData === undefined) delete process.env.LOCALAPPDATA;
-      else process.env.LOCALAPPDATA = previousAppData;
-      fs.rmSync(root, { recursive: true, force: true });
-    });
-    process.env.PATH = root;
-    process.env.LOCALAPPDATA = root;
-    const bin = path.join(root, 'OpenAI', 'Codex', 'bin', 'desktop-build');
-    fs.mkdirSync(bin, { recursive: true });
-    const file = path.join(bin, 'codex.exe');
-    fs.writeFileSync(file, '');
-    const store = { getSetting: () => null };
-    assert.equal(profile(store, 'codex').program, file);
-    fs.writeFileSync(path.join(root, 'codex.exe'), '');
-    assert.equal(profile(store, 'codex').program, path.join(root, 'codex.exe'));
+  () => {
+    const { binary } = require('../src/managed-codex.cjs').runtime();
+    const store = {
+      getSetting: (key) => (key === 'codex' ? 'C:/missing/codex.exe' : null),
+    };
+    assert.equal(profile(store, 'codex').program, binary);
+    assert.equal(profile(store, 'codex').managed, true);
   },
 );
 

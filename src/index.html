@@ -651,7 +651,21 @@
             <option value="claude">Claude</option>
           </select></label
         >
-        <label
+        <section id="codexConnect" hidden>
+          <p id="codexConnectionStatus" role="status"></p>
+          <div class="codex-actions">
+            <button type="button" id="connectChatGPT">连接 ChatGPT</button>
+            <button type="button" id="connectLocal">使用本机已有登录</button>
+          </div>
+          <label>OpenAI API Key<input type="password" id="codexKey" autocomplete="new-password" maxlength="4096" /></label>
+          <button type="button" id="connectKey">使用 API Key</button>
+          <div id="codexVerification" hidden>
+            <p>在 OpenAI 验证页面输入设备码 <strong id="codexCode"></strong></p>
+            <button type="button" id="visitCodex">打开验证页面</button>
+          </div>
+          <button type="button" id="cancelCodex" hidden>取消连接</button>
+        </section>
+        <label id="engineFileField"
           >CLI 程序<input
             id="engineFile"
             placeholder="自动查找本机程序" /></label

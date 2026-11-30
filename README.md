@@ -1,6 +1,6 @@
 # tarscase
 
-一个独立实现的 Windows 本地编码工作台。打开 Git 项目，为每项任务创建独立分支和工作树，在其中运行已安装的 Codex CLI，审阅后再合并到目标分支。
+一个独立实现的 Windows 本地编码工作台。打开 Git 项目，为每项任务创建独立分支和工作树，在其中运行随安装包提供的 Codex，审阅后再合并到目标分支。
 
 ## 在 Windows 启动
 
@@ -16,7 +16,7 @@ npm test
 npm start
 ```
 
-`npm run build:win` 生成 `dist\tarscase-0.1.1-x64-setup.exe` 和可直接运行的 `dist\win-unpacked\tarscase.exe`。构建工具和 Electron 版本锁定在 package-lock.json。使用 Codex 还需要在本机完成其 CLI 登录。
+`npm run build:win` 生成 `dist\tarscase-0.1.1-x64-setup.exe` 和可直接运行的 `dist\win-unpacked\tarscase.exe`。构建工具和 Electron 版本锁定在 package-lock.json。首次使用 Codex 时，在「本机引擎配置」连接 ChatGPT、输入 OpenAI API Key，或选择本机已有的登录。
 
 ## 使用
 
@@ -52,7 +52,7 @@ npm start
 
 Codex、Claude 和 DeepSeek 的任务在执行机器上统一通过 Agent Client Protocol（ACP v1）运行。工作台内置适配器，已有任务通过原引擎的会话 ID 续聊。[ACP 会话协议](https://agentclientprotocol.com/protocol/v1/session-setup)
 
-Codex 使用本机已登录的 Codex CLI。Claude 使用本机 Claude Code 登录或 Anthropic API Key。DeepSeek 使用本机 Claude Code 和 DeepSeek API Key，默认模型为 `deepseek-flash`。Claude Code 需要支持 `--restricted`；项目任务可读取和编辑工作树文件。三种引擎都可以指定模型和可执行文件。填写的 API Key 经系统加密后保存在当前账号的本机工作区，目录只公布可接收任务的引擎名称。[DeepSeek 官方接入说明](https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code/)
+Windows x64 安装包内含 Codex 0.172.0 和 Lody 的独立 ACP 适配器。通过「连接 ChatGPT」在 OpenAI 页面输入设备码，或通过「使用 API Key」验证 OpenAI 模型读取权限。每次新连接独立保存，旧对话继续使用创建时的身份和线程。升级前的对话沿用本机 Codex 身份。新连接的凭据使用 Windows 凭据存储，工作区备份不包含这些凭据和 Codex 原生会话。Claude 使用本机 Claude Code 登录或 Anthropic API Key。DeepSeek 使用本机 Claude Code 和 DeepSeek API Key，默认模型为 `deepseek-flash`。Claude Code 需要支持 `--restricted`；项目任务可读取和编辑工作树文件。三种引擎均可选择模型，Claude 和 DeepSeek 可指定程序路径。这两种引擎填写的 API Key 经系统加密后保存在当前账号的本机工作区，目录只公布可接收任务的引擎名称。[DeepSeek 官方接入说明](https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code/)
 
 目录保存设备名、项目名、对话标题及状态，并同步已结束轮次的提问和回复。每条回复最多同步前 131072 个 UTF-16 代码单元，界面会标明截断。上述内容保存在服务器 SQLite 中，服务器管理员可读取。开启运行进展共享后，目录还会在内存中临时转发当前提问、回复片段、工具名称和批准详情。详情可能包含路径、命令或文件内容。超过远程预览上限的请求需在执行机器上处理。GitHub 和 Google 按各自的稳定用户 ID 区分。[设备目录部署说明](server/README.md) · [Lody 机器登记实现](https://github.com/LodyAI/Lody/blob/2977bb6d533c21e6431b28637e8751539db9af9d/apps/cli/src/lib/message-handler.ts)
 

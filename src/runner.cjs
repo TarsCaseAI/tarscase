@@ -641,7 +641,10 @@ class Runner {
       64000,
     );
     const guard = process.platform === 'win32' ? randomUUID() : null;
-    const command = { ...this.command(task.engine, options?.model), guard };
+    const command = {
+      ...this.command(task.engine, options?.model, task),
+      guard,
+    };
     const thread = this.latest(taskId)?.thread ?? null;
     const folder = path.join(this.workspace.data, 'logs');
     fs.mkdirSync(folder, { recursive: true });
@@ -686,18 +689,24 @@ class Runner {
         throw e;
       }
       recorded = true;
-      const adapter = createEngineAgent({
-        command,
-        task,
-        thread,
-        fd,
-        onSpawn: (pid) =>
+      const onSpawn = (pid) =>
           this.db.prepare('UPDATE runs SET pid=? WHERE id=?').run(pid, id),
-        onThread: (nativeId) =>
+        onThread = (nativeId) =>
           this.db
             .prepare('UPDATE runs SET thread=? WHERE id=?')
-            .run(nativeId, id),
-      });
+            .run(nativeId, id);
+      const adapter = command.managed
+        ? {
+            ...require('./managed-codex.cjs').transport(
+              command,
+              task.folder,
+              fd,
+            ),
+            thread,
+            onThread,
+          }
+        : createEngineAgent({ command, task, thread, fd, onSpawn, onThread });
+      if (adapter.pid) onSpawn(adapter.pid);
       const append = this.db
         .prepare(`INSERT INTO run_messages(run,item,text) VALUES (?,?,?)
         ON CONFLICT(run,item) DO UPDATE SET text=run_messages.text || excluded.text`);

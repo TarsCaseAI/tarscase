@@ -1,6 +1,7 @@
 const { client, PROTOCOL_VERSION } = require('@agentclientprotocol/sdk');
 const { randomUUID } = require('node:crypto');
 const { catalogMethod, createEngineAgent } = require('./acp-agent.cjs');
+const managedCodex = require('./managed-codex.cjs');
 
 async function initialize(agent) {
   const result = await agent.request('initialize', {
@@ -17,6 +18,48 @@ async function initialize(agent) {
 }
 
 async function modelCatalog(command, cwd) {
+  if (command.managed) {
+    const io = managedCodex.transport(command, cwd);
+    const connection = client({ name: 'tarscase-models' }).connect(io.stream);
+    const timeout = setTimeout(() => io.close(), 30000);
+    try {
+      const agent = connection.agent;
+      await initialize(agent);
+      const session = await agent.request('session/new', {
+        cwd,
+        mcpServers: [],
+      });
+      try {
+        const options = session.configOptions || [];
+        const option = (id) => options.find((o) => o.id === id);
+        const caps = session._meta?.lody?.modelCapabilities?.models || {};
+        const models = (option('model')?.options || []).map((m) => ({
+          id: m.value,
+          name:
+            m.value.startsWith('gpt-') && /^\d/.test(m.name)
+              ? 'GPT-' + m.name.replaceAll(' ', '-')
+              : m.name || m.value,
+          description: m.description || '',
+          efforts: caps[m.value]?.effortValues || [],
+          fastTier: caps[m.value]?.fastMode ? 'priority' : null,
+        }));
+        return {
+          models,
+          model: command.model || option('model')?.currentValue,
+          effort: option('reasoning_effort')?.currentValue,
+          tier: ['on', 'fast', true].includes(option('fast-mode')?.currentValue)
+            ? 'priority'
+            : 'default',
+        };
+      } finally {
+        await agent.request('session/delete', { sessionId: session.sessionId });
+      }
+    } finally {
+      clearTimeout(timeout);
+      connection.close();
+      io.close();
+    }
+  }
   const adapter = createEngineAgent({
     command,
     task: { engine: command.engine, folder: cwd },
@@ -34,6 +77,7 @@ async function modelCatalog(command, cwd) {
 
 class AcpTurn {
   constructor(adapter, onText, onTool = () => {}, onCapabilities = () => {}) {
+    this.external = adapter.stream ? adapter : null;
     this.onTool = onTool;
     this.onCapabilities = onCapabilities;
     this.lastEvent = Date.now();
@@ -45,7 +89,12 @@ class AcpTurn {
       )
       .onNotification('session/update', ({ params }) => {
         const update = params.update;
-        if (params.sessionId !== this.sessionId) return;
+        if (
+          params.sessionId !== this.sessionId ||
+          (this.external && !this.prompting)
+        )
+          return;
+        this.lastEvent = Date.now();
         if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate))
           onTool(update);
         if (
@@ -54,7 +103,7 @@ class AcpTurn {
         )
           onText(update.messageId || 'reply', update.content.text);
       })
-      .connect(adapter);
+      .connect(this.external?.stream || adapter);
   }
   get approval() {
     return this.pending.values().next().value?.view;
@@ -126,6 +175,12 @@ class AcpTurn {
     const agent = this.connection.agent;
     try {
       const caps = await initialize(agent);
+      this.onCapabilities({
+        protocol: PROTOCOL_VERSION,
+        image: !!caps?.promptCapabilities?.image,
+        resume: !!caps?.sessionCapabilities?.resume,
+        models: !!this.external || !!caps?._meta?.tarscase?.modelCatalog,
+      });
       if (this.cancelled) return 'cancelled';
       if (
         prompt.some((p) => p.type === 'image') &&
@@ -133,42 +188,100 @@ class AcpTurn {
       )
         throw Error('引擎不支持图片。');
       const params = { cwd: task.folder, mcpServers: [] };
+      if (this.external && options?.model) {
+        params._meta = {
+          lody: {
+            sessionConfig: {
+              version: 1,
+              modelId: options.model,
+              configOptionValues: {
+                ...(options.effort && { reasoning_effort: options.effort }),
+              },
+            },
+          },
+        };
+      }
+      let session;
       if (resume) {
         if (!caps?.sessionCapabilities?.resume)
           throw Error('引擎不支持恢复已有会话。');
-        await agent.request('session/resume', {
+        this.sessionId = this.external?.thread || task.id;
+        session = await agent.request('session/resume', {
           ...params,
-          sessionId: task.id,
+          sessionId: this.sessionId,
         });
-        this.sessionId = task.id;
       } else {
-        ({ sessionId: this.sessionId } = await agent.request(
-          'session/new',
-          params,
-        ));
+        session = await agent.request('session/new', params);
+        this.sessionId = session.sessionId;
+        this.external?.onThread(this.sessionId);
       }
-      if (permission)
+      if (permission || this.external)
         await agent.request('session/set_mode', {
           sessionId: this.sessionId,
-          modeId: permission,
+          modeId: this.external
+            ? managedCodex.modeFor(task, permission)
+            : permission,
         });
+      if (this.external && options) {
+        let config = session.configOptions || [];
+        for (const [id, value] of [
+          ['model', options.model],
+          ['reasoning_effort', options.effort],
+          ['fast-mode', options.tier],
+        ]) {
+          if (!value) continue;
+          const entry = config.find((o) => o.id === id);
+          let selected = value;
+          if (id === 'fast-mode') {
+            const fast = value === 'fast' || value === 'priority';
+            if (!entry && !fast) continue;
+            selected =
+              entry?.type === 'boolean'
+                ? fast
+                : fast
+                  ? entry?.options?.some((o) => o.value === 'fast')
+                    ? 'fast'
+                    : 'on'
+                  : 'off';
+          }
+          if (entry?.currentValue === selected) continue;
+          const result = await agent.request('session/set_config_option', {
+            sessionId: this.sessionId,
+            configId: id,
+            value: selected,
+            ...(entry?.type === 'boolean' && { type: 'boolean' }),
+          });
+          config = result.configOptions;
+        }
+      }
       if (this.cancelled) return 'cancelled';
       this.prompting = true;
       const result = await agent.request('session/prompt', {
         sessionId: this.sessionId,
         prompt,
-        ...(options && { _meta: { tarscase: { modelOptions: options } } }),
+        ...(!this.external &&
+          options && { _meta: { tarscase: { modelOptions: options } } }),
       });
       return result.stopReason;
+    } catch (error) {
+      if (this.cancelled) return 'cancelled';
+      throw error;
     } finally {
+      clearTimeout(this.cancelTimer);
       this.prompting = false;
       for (const request of this.pending.values()) request.abort();
       this.connection.close();
+      this.external?.close();
     }
   }
   cancel() {
     this.cancelled = true;
     for (const request of this.pending.values()) request.abort();
+    if (this.external) {
+      if (!this.prompting) return this.external.close();
+      this.cancelTimer ||= setTimeout(() => this.external.close(), 5000);
+      this.cancelTimer.unref();
+    }
     if (this.prompting)
       return this.connection.agent.notify('session/cancel', {
         sessionId: this.sessionId,

@@ -3,3 +3,4 @@ dist/
 machine-directory.sqlite*
 
 build/engine-guard.exe
+build/codex-adapter.mjs

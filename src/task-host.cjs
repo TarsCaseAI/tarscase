@@ -10,6 +10,8 @@ const {
   endpoint,
 } = require('./machines.cjs');
 const engines = require('./engines.cjs');
+const { CodexLogin, verificationUrl } = require('./codex-login.cjs');
+const codexLogin = new CodexLogin();
 const { modelCatalog } = require('./acp-client.cjs');
 const { randomBytes, createHash } = require('node:crypto');
 const os = require('node:os');
@@ -71,10 +73,26 @@ function updateMachines(force = false) {
       name: settings.name,
       store,
       runner,
-      engines: () =>
-        desktop && store.getSetting('machine.accept') === 'yes'
-          ? engines.kinds.filter((id) => engines.profile(store, id).ready)
-          : [],
+      engines: async (taskId) => {
+        if (!desktop || store.getSetting('machine.accept') !== 'yes') return [];
+        const profiles = engines.kinds
+          .map((id) => engines.profile(store, id))
+          .filter((p) => p.ready);
+        const codex = profiles.find((p) => p.managed);
+        if (codex) {
+          const task =
+            taskId &&
+            store.db
+              .prepare('SELECT id,engine FROM tasks WHERE id=?')
+              .get(taskId);
+          const status = await codexLogin
+            .status(store, task?.engine === 'codex' ? task.id : null)
+            .catch(() => null);
+          if (!status?.method)
+            return profiles.filter((p) => p !== codex).map((p) => p.id);
+        }
+        return profiles.map((p) => p.id);
+      },
       proof: () => {
         const proof = accounts.syncProof();
         if (proof.owner !== owner || machineSession !== serial)
@@ -143,6 +161,7 @@ function startDesktop() {
     if (desktop !== connection) return;
     desktop = null;
     accounts.cancel();
+    codexLogin.cancelAll();
     spaces.detachDesktop();
     if (machines?.sharing) {
       machines.sync().catch(() => {});
@@ -232,7 +251,8 @@ else {
     spaces = new AccountSpaces(
       hostStore,
       previous,
-      (store, id, model) => engines.command(store, vault, id, model),
+      (store, id, model, task) =>
+        engines.command(store, vault, id, model, task),
       process.env.TARSCASE_LEGACY_OWNER,
       (key) => {
         const state = accounts.status();
@@ -245,7 +265,10 @@ else {
     bindAccount('enterWorkspace', () => accounts.enterWorkspace());
     bindAccount('verifyAccount', () => accounts.verify());
     bindAccount('signIn', (provider) => accounts.login(provider));
-    bindAccount('signOut', () => accounts.logout());
+    bindAccount('signOut', () => {
+      codexLogin.cancelAll();
+      return accounts.logout();
+    });
     bindAccount('cancelSignIn', () => accounts.cancel());
     bind('projects', ({ store }) => store.projects());
     bind('navigation', ({ store }, archived) => store.navigation(archived));
@@ -361,13 +384,30 @@ else {
     bind('engineProfiles', ({ store }) =>
       engines.kinds.map((id) => engines.profile(store, id)),
     );
+    bind('codexConnection', ({ store }, taskId) =>
+      codexLogin.status(store, taskId),
+    );
+    bind('connectCodex', ({ store }, taskId, method, key) =>
+      codexLogin.start(store, taskId, method, key),
+    );
+    bind('cancelCodexConnection', ({ store }) => codexLogin.cancel(store));
+    bind('openCodexVerification', () => shell.openExternal(verificationUrl));
     bind('modelCatalog', ({ store }, engine, taskId, projectId) => {
       const cwd = taskId
         ? store.task(taskId).folder
         : projectId
           ? store.project(projectId).folder
           : store.data;
-      return modelCatalog(engines.command(store, vault, engine), cwd);
+      return modelCatalog(
+        engines.command(
+          store,
+          vault,
+          engine,
+          undefined,
+          taskId ? store.task(taskId) : null,
+        ),
+        cwd,
+      );
     });
     bind('saveEngine', ({ store }, id, input) => {
       const p = engines.saveProfile(store, vault, id, input);
@@ -409,6 +449,8 @@ else {
       return store.openProject(r.filePaths[0]);
     });
     bind('chooseCodex', async ({ store }) => {
+      const profile = engines.profile(store, 'codex');
+      if (profile.managed) return profile.program;
       const serial = hostStore.getSetting('oauth.session');
       const r = await chooseFile({
         title: '选择 Codex CLI',
@@ -588,6 +630,7 @@ else {
   app.on('before-quit', () => {
     clearTimeout(idleTimer);
     accounts?.cancel();
+    codexLogin.cancelAll();
     machines?.disconnect();
   });
   app.on('will-quit', () => {
