@@ -1,0 +1,245 @@
+// Run the real Electron entry point twice against an isolated account and CLI.
+const { app, safeStorage } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const assert = require('node:assert/strict');
+const root = process.env.TARSCASE_TEST_ROOT;
+const mode = process.env.TARSCASE_TEST_MODE;
+const seed = !!process.env.TARSCASE_TEST_SEED;
+if (seed) app.setPath('userData', process.env.TARSCASE_PROFILE);
+const src = path.join(
+  process.env.TARSCASE_TEST_APP_ASAR || path.resolve(__dirname, '../..'),
+  'src',
+);
+const file = (name) => path.join(root, name);
+const { Workspace } = require(path.join(src, 'workspace.cjs'));
+const { Accounts } = require(path.join(src, 'accounts.cjs'));
+const engines = require(path.join(src, 'engines.cjs'));
+Accounts.prototype.verify = async function () {};
+engines.command = () => ({
+  file: process.execPath,
+  prefix: [file('engine.cjs')],
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+});
+if (!process.send)
+  app.whenReady().then(() => {
+    const store = new Workspace(process.env.TARSCASE_PROFILE);
+    if (!store.getSetting('oauth.session'))
+      store.setSetting(
+        'oauth.session',
+        safeStorage
+          .encryptString(
+            JSON.stringify({
+              account: { provider: 'github', id: '123', name: 'test' },
+              token: 'test',
+            }),
+          )
+          .toString('base64'),
+      );
+    store.close();
+    if (seed) return app.quit();
+    fs.writeFileSync(
+      file('engine.cjs'),
+      `
+    const fs=require('node:fs'),path=require('node:path');
+    const send=m=>console.log(JSON.stringify(m));
+    require('node:readline').createInterface({input:process.stdin}).on('line', line=>{
+      const m=JSON.parse(line);
+      if(m.type==='user'){
+        const root=process.env.TARSCASE_TEST_ROOT;
+        if(process.env.TARSCASE_TEST_MODE!=='approve') fs.appendFileSync(path.join(root,'effects'),'once\\n');
+        if(process.env.TARSCASE_TEST_MODE==='finish'){
+          const timer=setInterval(()=>{if(fs.existsSync(path.join(root,'continue-engine'))){
+            clearInterval(timer);send({type:'result',result:'finished with desktop closed'});
+          }},50);
+          return;
+        }
+        send({type:'assistant',message:{content:[{type:'tool_use',id:'one',name:'Write',input:{file_path:'example.txt'}}]}});
+        if(process.env.TARSCASE_TEST_MODE==='bench')fs.writeFileSync(path.join(root,'approval-at'),String(Date.now()));
+        send({type:'control_request',request_id:'approve',request:{subtype:'can_use_tool',tool_use_id:'one',tool_name:'Write',input:{file_path:'example.txt'}}});
+      }else if(m.response?.response?.behavior==='allow'){
+        fs.appendFileSync(path.join(process.env.TARSCASE_TEST_ROOT,'effects'),'once\\n');
+        send({type:'user',message:{content:[{type:'tool_result',tool_use_id:'one'}]}});
+        send({type:'result',result:'finished'});
+      }
+    });
+  `,
+    );
+  });
+app.on('browser-window-created', (_, win) => {
+  win.webContents.once('did-finish-load', async () => {
+    try {
+      assert.ok(
+        process.send,
+        'the workspace window still belongs to the task host',
+      );
+      const js = (text) => win.webContents.executeJavaScript(text);
+      const until = async (get) => {
+        for (let i = 0; i < 180; i++) {
+          const v = await get();
+          if (v) return v;
+          await delay(70);
+        }
+        throw Error('window state did not update');
+      };
+      await until(() => win.isVisible());
+      if (mode === 'bench') {
+        let peak = 0;
+        const sample = () => {
+          peak = Math.max(
+            peak,
+            app
+              .getAppMetrics()
+              .reduce((sum, p) => sum + p.memory.workingSetSize, 0),
+          );
+        };
+        const timer = setInterval(sample, 40);
+        try {
+          await until(() => js("!$('continueAccount').hidden"));
+          await js("$('continueAccount').click()");
+          await until(() =>
+            js(
+              "!busy && task?.id && $('homeCounts').textContent.includes('10000')",
+            ),
+          );
+          const firstScreenMs =
+            Date.now() - Number(process.env.TARSCASE_BENCH_START);
+          await js("api.run(task.id,'benchmark',[],crypto.randomUUID(),'ask')");
+          await js('refreshOutput()');
+          await until(() => js("!$('approvalBox').hidden"));
+          const approvalVisibleMs =
+            Date.now() - Number(fs.readFileSync(file('approval-at'), 'utf8'));
+          await js("$('allowApproval').click()");
+          await until(() =>
+            js("api.output(task.id).then(r=>r.run.state==='done')"),
+          );
+          sample();
+          fs.writeFileSync(
+            file('bench.json'),
+            JSON.stringify({
+              firstScreenMs,
+              approvalVisibleMs,
+              desktopPeakWorkingSetMiB: Math.round(peak / 1024),
+            }),
+          );
+          win.close();
+          return;
+        } finally {
+          clearInterval(timer);
+        }
+      }
+      if (!fs.existsSync(file('closed'))) {
+        await js('api.enterWorkspace()');
+        const task = await js("api.createChat('reconnect','claude')");
+        const id = JSON.stringify(task.id);
+        const png =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jzQAAAABJRU5ErkJggg==';
+        const images =
+          mode === 'approve'
+            ? "[Uint8Array.from(atob('" + png + "'),c=>c.charCodeAt(0))]"
+            : '[]';
+        const run = await js(
+          'api.run(' +
+            id +
+            ",'write'," +
+            images +
+            ",crypto.randomUUID(),'ask')",
+        );
+        const approval =
+          mode === 'finish'
+            ? null
+            : await until(() =>
+                js('api.output(' + id + ').then(r=>r.approval)'),
+              );
+        if (mode === 'crash')
+          await js('api.run(' + id + ",'queued',[],crypto.randomUUID(),'ask')");
+        fs.writeFileSync(
+          file('state'),
+          JSON.stringify({
+            id: task.id,
+            run,
+            approval: approval?.id,
+            pid: process.pid,
+          }),
+        );
+        app.once('will-quit', () => fs.writeFileSync(file('closed'), '1'));
+      } else {
+        const state = JSON.parse(fs.readFileSync(file('state')));
+        assert.notEqual(process.pid, state.pid);
+        if (!(await js('api.accountStatus()')).workspaceOpen)
+          await js('api.enterWorkspace()');
+        await until(() =>
+          js(
+            "document.getElementById('detailTitle').textContent==='reconnect'",
+          ),
+        );
+        const id = JSON.stringify(state.id);
+        const output = await js('api.output(' + id + ')');
+        if (mode === 'finish') {
+          assert.equal(output.run.state, 'done');
+          await until(() =>
+            js(
+              "document.querySelector('.conversation-turn .reply')?.textContent.includes('finished with desktop closed')",
+            ),
+          );
+        } else if (mode === 'crash') {
+          assert.equal(output.run.state, 'interrupted');
+          assert.match(output.run.detail, /待核实/);
+          assert.equal(output.approval, undefined);
+          assert.equal(output.pending.length, 1);
+          assert.equal((await js('api.history(' + id + ')')).length, 1);
+          await assert.rejects(
+            js(
+              'api.answerApproval(' +
+                [state.id, state.run, state.approval, true]
+                  .map(JSON.stringify)
+                  .join(',') +
+                ')',
+            ),
+          );
+        } else {
+          await until(() =>
+            js("!document.getElementById('approvalBox').hidden"),
+          );
+          assert.equal(output.approval.id, state.approval);
+          assert.equal(output.latestId, state.run);
+          const images = await js(
+            'api.runImages(' + id + ',' + JSON.stringify(state.run) + ')',
+          );
+          assert.equal(images[0].mime, 'image/png');
+          assert.deepEqual(
+            Array.from(images[0].bytes.slice(0, 4)),
+            [137, 80, 78, 71],
+          );
+          await js("document.getElementById('allowApproval').click()");
+          await until(() =>
+            js('api.output(' + id + ').then(r=>r.run.state==="done")'),
+          );
+          const history = await js('api.timeline(' + id + ')');
+          assert.equal(history.length, 1);
+          assert.deepEqual(
+            history[0].tools.map((x) => [x.approval, x.status]),
+            [['allowed', 'completed']],
+          );
+          assert.equal(history[0].reply, 'finished');
+          await assert.rejects(
+            js(
+              'api.answerApproval(' +
+                [state.id, state.run, state.approval, true]
+                  .map(JSON.stringify)
+                  .join(',') +
+                ')',
+            ),
+          );
+        }
+        fs.writeFileSync(file('verified'), '1');
+      }
+      win.close();
+    } catch (e) {
+      fs.writeFileSync(file('failure.txt'), e.stack || e.message);
+      app.exit(1);
+    }
+  });
+});
+if (!seed) require(path.join(src, 'main.cjs'));

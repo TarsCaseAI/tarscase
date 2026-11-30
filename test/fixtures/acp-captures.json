@@ -1,0 +1,145 @@
+{
+  "upstream": "https://github.com/LodyAI/Lody/tree/f9c2658ee4f5fc00bbb690142e894025472613f8/apps/cli/tests/fixtures/acp/",
+  "license": "Apache-2.0",
+  "redactions": "Selected original updates in order. Tool IDs, titles and Codex reply content are anonymized. Inputs, outputs, paths and metadata are omitted.",
+  "claude": {
+    "source": "claude-code-notifications.captured.json",
+    "updates": [
+      {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "Now"
+        }
+      },
+      {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": " let me start"
+        }
+      },
+      {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": " with the"
+        }
+      },
+      {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": " first task -"
+        }
+      },
+      {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": " reading the test file."
+        }
+      },
+      {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-1",
+        "kind": "read",
+        "status": "pending",
+        "title": "Read example.txt"
+      },
+      {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-1",
+        "kind": "read",
+        "status": "pending",
+        "title": "Read example.txt"
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-1"
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-1",
+        "status": "completed"
+      },
+      {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-2",
+        "kind": "execute",
+        "status": "pending",
+        "title": "Run example command"
+      },
+      {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-2",
+        "kind": "execute",
+        "status": "pending",
+        "title": "Run example command"
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-2",
+        "status": "in_progress",
+        "title": "Run example command"
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-2"
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-2",
+        "status": "completed"
+      }
+    ]
+  },
+  "codex": {
+    "source": "e2e-notifications.json",
+    "updates": [
+      {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-1",
+        "kind": "read",
+        "status": "in_progress",
+        "title": "Read example.txt"
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-1"
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-1",
+        "status": "completed"
+      },
+      {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-2",
+        "kind": "edit",
+        "status": "in_progress",
+        "title": "Edit example.txt"
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-2",
+        "status": "completed",
+        "title": "Edit example.txt"
+      },
+      {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "updated "
+        }
+      }
+    ]
+  }
+}

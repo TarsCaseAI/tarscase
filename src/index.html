@@ -5,102 +5,759 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: https://avatars.githubusercontent.com; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <title>tarscase</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <aside>
-      <header class="brand">
-        <img src="icon.png" alt="" width="32" height="32" /> tarscase
-      </header>
-      <div class="rail-heading">
-        <h2>项目</h2>
-        <button
-          id="openProject"
-          class="square"
-          title="打开 Git 项目"
-          aria-label="打开 Git 项目"
-        >
-          ＋
-        </button>
+    <svg class="composer-symbols" aria-hidden="true" width="0" height="0">
+      <symbol id="ci-plus" viewBox="0 0 24 24">
+        <path d="M12 5v14M5 12h14" />
+      </symbol>
+      <symbol id="ci-shield" viewBox="0 0 24 24">
+        <path d="m12 3 7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z" />
+        <path d="M12 8v5m0 3h.01" />
+      </symbol>
+      <symbol id="ci-hand" viewBox="0 0 24 24">
+        <path
+          d="M7 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v6-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-13 4l-3-5a1.5 1.5 0 0 1 2.4-1.8L7 13z"
+        />
+      </symbol>
+      <symbol id="ci-shield-check" viewBox="0 0 24 24">
+        <path d="m12 3 7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z" />
+        <path d="m9 11 2 2 4-4" />
+      </symbol>
+      <symbol id="ci-mic" viewBox="0 0 24 24">
+        <rect x="9" y="2.5" width="6" height="12" rx="3" />
+        <path d="M5.5 11v1a6.5 6.5 0 0 0 13 0v-1M12 19v3" />
+      </symbol>
+      <symbol id="ci-device" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="18" height="6" rx="1.5" />
+        <rect x="3" y="15" width="18" height="6" rx="1.5" />
+        <path d="M6 6h.01M6 18h.01" />
+      </symbol>
+      <symbol id="ci-folder" viewBox="0 0 24 24">
+        <path
+          d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"
+        />
+      </symbol>
+      <symbol id="ci-branch" viewBox="0 0 24 24">
+        <circle cx="6" cy="5" r="2.5" />
+        <circle cx="18" cy="6" r="2.5" />
+        <circle cx="6" cy="19" r="2.5" />
+        <path d="M6 7.5v9M6 16c0-6 12-2 12-7.5" />
+      </symbol>
+      <symbol id="ci-compose" viewBox="0 0 24 24"><path d="M13 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8M10 14l1-4 8-8 3 3-8 8-4 1Z"/></symbol>
+      <symbol id="ci-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v12h14V8M10 12h4"/></symbol>
+      <symbol id="ci-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5.5 5.5"/></symbol>
+      <symbol id="ci-refresh" viewBox="0 0 24 24"><path d="M20 5v5h-5M4 19v-5h5M5.2 8a7.7 7.7 0 0 1 13.5-2l1.3 3M4 15l1.3 3a7.7 7.7 0 0 0 13.5-2"/></symbol>
+      <symbol id="ci-rail" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/></symbol>
+      <symbol id="ci-folder-add" viewBox="0 0 24 24"><path d="M10 19H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v3m-5 2v7m-3.5-3.5h7"/></symbol>
+      <symbol id="ci-folder-open" viewBox="0 0 24 24"><path d="M3 16V6a1 1 0 0 1 1-1h5l2 3h8v3M3 18l2-7h17l-2.5 8H4Z"/></symbol>
+      <symbol id="ci-arrow" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+      <symbol id="ci-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+    </svg>
+    <section id="loginScreen" aria-labelledby="loginTitle">
+      <div class="login-art" aria-hidden="true">
+        <div class="brand">
+          <img src="icon.svg" alt="" width="36" height="36" /> tarscase
+        </div>
       </div>
-      <nav id="projects" aria-label="项目"></nav>
-      <footer>
-        <button id="chooseCodex">选择 Codex CLI</button
-        ><small id="cliState"></small>
-      </footer>
-    </aside>
-    <main>
-      <header class="top">
-        <span>本地工作区</span><span id="projectLabel"></span>
-      </header>
-      <div id="error" role="alert" hidden></div>
-      <section id="empty">
-        <img src="icon.png" alt="" width="44" height="44" />
-        <h1>打开一个 Git 项目</h1>
-        <p>在独立工作树中运行 Codex，审阅改动后合并。</p>
-        <button id="firstOpen" class="primary">选择项目目录</button>
-      </section>
-      <section id="project" hidden>
-        <div class="heading">
-          <div>
-            <h1 id="projectTitle"></h1>
-            <p id="projectPath" class="mono"></p>
+      <div class="login-content">
+        <div class="login-card">
+          <h1 id="loginTitle">登录工作台</h1>
+          <p class="login-intro">将在浏览器中完成 GitHub 授权。</p>
+          <div id="loginDock">
+            <div id="accountPanel">
+              <p id="accountSummary" role="status" hidden></p>
+              <p id="accountNotice" role="alert" hidden></p>
+              <div id="loginOptions" hidden>
+                <button id="githubLogin"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38l-.01-1.49c-2.23.49-2.7-.94-2.7-.94-.36-.92-.89-1.16-.89-1.16-.73-.5.05-.49.05-.49.8.06 1.22.82 1.22.82.72 1.22 1.87.87 2.33.67.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.96 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.66 7.66 0 0 1 8 3.87c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.08-1.87 3.76-3.65 3.96.29.25.54.73.54 1.48l-.01 2.18c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>使用 GitHub 登录</button>
+              </div>
+              <div id="loginPending" hidden>
+                <p id="loginInstruction"></p>
+                <code id="deviceCode"></code>
+                <button id="cancelLogin">取消登录</button>
+              </div>
+              <button id="continueAccount" class="primary" hidden>
+                进入工作区
+              </button>
+              <button id="logout" hidden>退出此账号</button>
+              <label class="theme-setting">外观
+                <select id="themeSelect" disabled>
+                  <option value="system">跟随系统</option>
+                  <option value="light">浅色</option>
+                  <option value="dark">深色</option>
+                </select>
+              </label>
+            </div>
           </div>
         </div>
-        <form id="createForm">
-          <input
-            id="taskTitle"
-            maxlength="180"
-            required
-            placeholder="新任务名称"
-            aria-label="新任务名称"
-          /><button class="primary">创建任务</button>
-        </form>
-        <div class="columns">
-          <section>
-            <h2>任务</h2>
-            <nav id="tasks" aria-label="任务"></nav>
-          </section>
-          <section id="desk">
-            <p id="pickTask">选择任务以查看工作树。</p>
-            <div id="details" hidden>
-              <div class="task-header">
-                <h3 id="detailTitle"></h3>
-                <span id="state"></span>
-              </div>
-              <div class="detail-meta">
-                <span id="target"></span
-                ><button id="folder" class="link">打开工作树 ↗</button>
-              </div>
-              <label for="prompt">任务指令</label
-              ><textarea
-                id="prompt"
-                maxlength="64000"
-                rows="3"
-                placeholder="描述希望 Codex 在这个工作树里完成的修改…"
-              ></textarea>
-              <div class="actions">
-                <button id="run" class="primary">运行 Codex</button
-                ><button id="stop" hidden>停止运行</button
-                ><button id="review">生成审阅版本</button>
-              </div>
-              <div class="tabs">
-                <button id="logTab" aria-pressed="true">运行日志</button
-                ><button id="diffTab" aria-pressed="false">代码差异</button>
-              </div>
-              <pre id="output" tabindex="0"></pre>
-              <div class="decisions">
-                <button id="merge" class="primary" disabled>合并审阅版本</button
-                ><button id="discard" class="link">放弃任务</button>
-              </div>
-            </div>
-          </section>
+      </div>
+    </section>
+    <div class="window-drag" aria-hidden="true"></div>
+    <aside id="workspaceRail" aria-label="工作区导航" hidden>
+      <header class="rail-brand">
+        <img src="icon.svg" width="22" height="22" alt="" />
+        <span>tarscase</span>
+        <button
+          id="collapseRail"
+          class="icon-button"
+          aria-label="收起侧栏"
+          title="收起侧栏"
+        >
+          <svg class="ui-icon" aria-hidden="true"><use href="#ci-rail" /></svg>
+        </button>
+      </header>
+      <div class="rail-links">
+        <button id="newTask" aria-current="page">
+          <svg class="ui-icon" aria-hidden="true"><use href="#ci-compose" /></svg>新对话
+        </button>
+        <button id="taskScope" aria-pressed="false">
+          <svg class="ui-icon" aria-hidden="true"><use href="#ci-archive" /></svg>已归档
+        </button>
+        <button
+          id="searchToggle"
+          aria-expanded="false"
+          aria-controls="sidebarSearch"
+        >
+          <svg class="ui-icon" aria-hidden="true"><use href="#ci-search" /></svg>搜索
+        </button>
+        <input
+          id="sidebarSearch"
+          type="search"
+          aria-label="搜索项目或对话"
+          placeholder="搜索项目或对话"
+          hidden
+        />
+      </div>
+      <div class="rail-scroll">
+        <div class="rail-heading">
+          <h2 id="machineName" title="本机">本机</h2>
+          <button
+            id="manageMachines"
+            class="icon-button"
+            aria-label="添加或管理机器"
+            title="添加或管理机器"
+          >
+            <svg class="ui-icon" aria-hidden="true"><use href="#ci-plus" /></svg>
+          </button>
+          <button
+            id="refreshMachines"
+            class="icon-button"
+            aria-label="刷新设备列表"
+            title="刷新设备列表"
+          >
+            <svg class="ui-icon" aria-hidden="true"><use href="#ci-refresh" /></svg>
+          </button>
+          <button
+            id="openProject"
+            class="icon-button"
+            title="打开 Git 项目"
+            aria-label="打开 Git 项目"
+          >
+            <svg class="ui-icon" aria-hidden="true"><use href="#ci-folder-add" /></svg>
+          </button>
+        </div>
+        <nav id="projects" aria-label="本机项目和对话"></nav>
+        <section id="chatSection" hidden>
+          <h2>普通对话</h2>
+          <nav id="chatTasks" aria-label="本机普通对话"></nav>
+        </section>
+        <p id="navigationHint" class="rail-hint" hidden></p>
+        <div id="remoteMachines" aria-label="其他机器"></div>
+        <p id="machineNotice" class="rail-hint" role="status" hidden></p>
+        <section id="recentSection" hidden>
+          <h2>最近创建的对话</h2>
+          <nav id="recentTasks" aria-label="最近创建的对话"></nav>
+        </section>
+      </div>
+      <footer class="rail-footer">
+        <button id="accountMenu" title="账号">
+          <img id="avatarImage" alt="" referrerpolicy="no-referrer" hidden />
+          <span id="avatar" aria-hidden="true"></span>
+          <span id="accountName"></span>
+        </button>
+      </footer>
+    </aside>
+    <main id="workspaceMain" hidden>
+      <div class="workspace-toolbar">
+        <button
+          id="toggleGit"
+          aria-controls="gitPanel"
+          aria-expanded="false"
+          title="显示或收起 Git 面板"
+        >
+          <svg class="ui-icon" aria-hidden="true"><use href="#ci-branch" /></svg> Git
+        </button>
+        <button
+          id="expandRail"
+          class="icon-button"
+          aria-label="展开侧栏"
+          title="展开侧栏"
+          hidden
+        >
+          <svg class="ui-icon" aria-hidden="true"><use href="#ci-rail" /></svg>
+        </button>
+      </div>
+      <div id="error" role="alert" hidden></div>
+      <p id="worktreeRecovery" role="status" hidden></p>
+      <section id="empty" aria-labelledby="greeting">
+        <div>
+          <img class="home-mark" src="icon.svg" alt="" width="54" height="54" />
+          <h1 id="greeting">今天想做点什么？</h1>
+          <div class="activity">
+            <span id="homeCounts"></span>
+            <span class="activity-week"
+              >最近 7 天 <span id="activityDays" aria-hidden="true"></span
+              ><span id="weekTotal"></span
+            ></span>
+          </div>
         </div>
       </section>
+      <section id="details" aria-labelledby="detailTitle" hidden>
+        <header class="task-header">
+          <h1 id="detailTitle"></h1>
+          <span id="state"></span>
+          <button id="rename" class="text-button">改名</button>
+          <button id="archive" class="text-button">归档</button>
+          <button id="releaseTree" class="text-button" hidden>回收工作树</button>
+          <button id="remoteContinue" class="text-button" hidden>
+            在此机器继续
+          </button>
+        </header>
+        <div class="detail-meta">
+          <span id="target"></span
+          ><button id="folder" class="text-button">打开工作树 ↗</button>
+        </div>
+        <div class="tabs">
+          <button id="chatTab" aria-pressed="true">任务对话</button>
+          <button id="logTab" aria-pressed="false">运行日志</button>
+          <button id="diffTab" aria-pressed="false">代码差异</button>
+        </div>
+        <div id="turnPicker" hidden>
+          <label for="turns">历史轮次</label
+          ><select id="turns"></select>
+        </div>
+        <section id="chat" aria-label="任务对话">
+          <button id="olderTurns" class="text-button" hidden>
+            加载更早的消息
+          </button>
+          <p id="timelineStatus" role="status"></p>
+          <div id="conversationTurns"></div>
+          <section
+            id="remoteActivity"
+            class="conversation-turn"
+            aria-label="远端运行进展"
+            hidden
+          >
+            <h4 id="remoteActivityTitle">远端任务运行中</h4>
+            <p id="remoteActivityPrompt" class="question" hidden></p>
+            <ul id="remoteActivityTools" hidden></ul>
+            <p id="remoteActivityReply" hidden></p>
+            <section id="remoteApproval" hidden>
+              <strong id="remoteApprovalTitle"></strong>
+              <pre id="remoteApprovalDetail" tabindex="0"></pre>
+              <button id="remoteDeny" type="button">拒绝</button>
+              <button id="remoteAllow" type="button">允许本次</button>
+            </section>
+            <small id="remoteDecisionStatus" role="status"></small>
+          </section>
+        </section>
+        <pre id="output" tabindex="0" hidden></pre>
+        <div class="task-actions">
+          <button id="review">生成审阅版本</button>
+          <button id="merge" disabled>合并审阅版本</button>
+          <button id="discard" class="text-button">放弃任务</button>
+        </div>
+      </section>
+      <div class="composer-dock">
+        <section id="approvalBox" aria-label="待批准的操作" hidden>
+          <strong id="approvalTitle"></strong>
+          <pre id="approvalDetail" tabindex="0"></pre>
+          <button type="button" id="denyApproval">拒绝</button>
+          <button type="button" id="allowApproval">允许本次</button>
+        </section>
+        <section id="pendingBox" aria-label="待发送消息" hidden>
+          <div>
+            <strong id="queueCount"></strong
+            ><button id="resumeQueue" class="text-button" hidden>
+              继续发送
+            </button>
+          </div>
+          <ol id="pendingRows"></ol>
+          <p id="queueIssue" role="status" hidden></p>
+        </section>
+        <form id="composer">
+          <div id="draftImages" class="image-strip" hidden></div>
+          <textarea
+            id="prompt"
+            maxlength="64000"
+            rows="2"
+            aria-label="对话消息"
+            placeholder="随心输入，Shift + Enter 换行"
+          ></textarea>
+          <div class="composer-tools">
+            <button
+              type="button"
+              id="composerAdd"
+              class="composer-icon"
+              aria-label="从下载目录添加图片"
+              title="从下载目录添加图片"
+            >
+              <svg aria-hidden="true"><use href="#ci-plus" /></svg>
+            </button>
+            <button
+              type="button"
+              id="composerPermissions"
+              class="composer-icon"
+              popovertarget="permissionInfo"
+              aria-label="运行权限 · 请求批准"
+              title="运行权限 · 请求批准"
+            >
+              <svg aria-hidden="true"><use href="#ci-shield" /></svg>
+            </button>
+            <button
+              type="button"
+              id="modelSwitch"
+              popovertarget="modelPopover"
+              aria-haspopup="dialog"
+            >
+              <span id="activeModelName">默认模型</span
+              ><i aria-hidden="true"></i>
+            </button>
+            <button
+              type="button"
+              id="voiceInput"
+              class="composer-icon"
+              popovertarget="voiceHelp"
+              aria-label="Windows 语音输入"
+              title="Windows 语音输入 · Win + H"
+            >
+              <svg aria-hidden="true"><use href="#ci-mic" /></svg>
+            </button>
+            <button
+              id="stop"
+              type="button"
+              class="send"
+              title="停止运行"
+              aria-label="停止运行"
+              hidden
+            >
+              <svg class="ui-icon" aria-hidden="true"><use href="#ci-stop" /></svg>
+            </button>
+            <button
+              id="run"
+              class="send"
+              type="submit"
+              title="发送消息"
+              aria-label="发送消息"
+              disabled
+            >
+              <svg class="ui-icon" aria-hidden="true"><use href="#ci-arrow" /></svg><span class="queue-label">排队</span>
+            </button>
+          </div>
+        </form>
+        <div class="context-row" role="group" aria-label="当前工作环境">
+          <button
+            id="composerDevice"
+            class="chip"
+            type="button"
+            title="添加或管理机器"
+          >
+            <svg aria-hidden="true"><use href="#ci-device" /></svg
+            ><span id="composerMachine">本机</span>
+          </button>
+          <button id="firstOpen" class="chip" title="打开 Git 项目">
+            <svg aria-hidden="true"><use href="#ci-folder" /></svg>选择项目
+          </button>
+          <label id="projectChip" class="chip" hidden
+            ><svg aria-hidden="true"><use href="#ci-folder" /></svg
+            ><select id="projectChoice" aria-label="选择项目"></select
+            ><span id="treeKind"></span
+          ></label>
+          <label id="branchChip" class="chip" hidden
+            ><svg aria-hidden="true"><use href="#ci-branch" /></svg
+            ><select id="baseBranch" aria-label="工作树目标分支"></select
+          ></label>
+          <button
+            type="button"
+            id="composerSettings"
+            class="chip"
+            popovertarget="composerActions"
+            aria-label="对话设置"
+            title="对话设置"
+          >
+            ⋯
+          </button>
+        </div>
+        <div id="composerActions" class="composer-popover" popover>
+          <label class="engine-choice"
+            >引擎<select id="runEngine" aria-label="运行引擎">
+              <option value="codex">Codex</option>
+              <option value="deepseek">DeepSeek</option>
+              <option value="claude">Claude</option>
+            </select></label
+          >
+          <button type="button" id="configureEngine">配置引擎…</button>
+          <label id="modeChip"
+            >对话类型<select id="chatMode" aria-label="对话类型">
+              <option value="chat">普通对话</option>
+              <option value="project">项目任务</option>
+            </select></label
+          >
+        </div>
+        <div
+          id="modelPopover"
+          class="composer-popover"
+          role="dialog"
+          aria-label="选择模型"
+          popover
+        >
+          <div class="model-search">
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <circle cx="10" cy="10" r="6.5" />
+              <path d="m15 15 5 5" />
+            </svg>
+            <input
+              id="modelSearch"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls="modelList"
+              aria-autocomplete="list"
+              aria-label="搜索模型"
+              placeholder="搜索模型…"
+              autocomplete="off"
+            />
+          </div>
+          <div id="modelList" role="listbox" aria-label="模型"></div>
+          <div id="modelStatus" role="status" hidden></div>
+          <button type="button" id="modelSetup" hidden>配置引擎…</button>
+          <div id="effortRow" class="model-setting" hidden>
+            <span>推理强度</span>
+            <div id="effortLevels" role="group" aria-label="推理强度"></div>
+          </div>
+          <div id="speedRow" class="model-setting" hidden>
+            <span>速度</span
+            ><button type="button" id="fastSpeed" aria-pressed="false">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="m14 2-11 13h8l-1 7 11-13h-8z" /></svg
+              >Fast
+            </button>
+          </div>
+        </div>
+        <div
+          id="permissionInfo"
+          class="composer-popover"
+          popover
+          role="radiogroup"
+          aria-label="运行权限"
+        >
+          <label
+            ><input type="radio" name="runPermission" value="ask" checked />
+            <svg aria-hidden="true"><use href="#ci-hand" /></svg>请求批准</label
+          >
+          <label
+            ><input type="radio" name="runPermission" value="auto" />
+            <svg aria-hidden="true"><use href="#ci-shield-check" /></svg
+            >替我批准</label
+          >
+          <label class="full-access"
+            ><input type="radio" name="runPermission" value="full" />
+            <svg aria-hidden="true"><use href="#ci-shield" /></svg
+            >完全访问</label
+          >
+        </div>
+        <div id="voiceHelp" class="composer-popover" popover>
+          按 <kbd>Win</kbd> + <kbd>H</kbd> 开始 Windows 语音输入。
+        </div>
+      </div>
     </main>
+    <aside id="gitPanel" aria-label="Git 面板" hidden>
+      <header class="git-heading">
+        <h2>Git</h2>
+        <div>
+          <button
+            id="refreshGit"
+            aria-label="刷新 Git 状态"
+            title="刷新 Git 状态"
+          >
+            ↻
+          </button>
+          <button
+            id="closeGit"
+            aria-label="收起 Git 面板"
+            title="收起 Git 面板"
+          >
+            ×
+          </button>
+        </div>
+      </header>
+      <p id="gitHint" role="status">选择项目即可查看 Git 状态。</p>
+      <div id="gitContent" hidden>
+        <div class="git-context">
+          <small id="gitScope"></small><strong id="gitBranch"></strong
+          ><span id="gitUpstream" hidden></span>
+        </div>
+        <div class="publish-actions">
+          <button id="pushBranch">推送分支</button
+          ><button id="createPr">创建 PR</button>
+        </div>
+        <div class="git-tabs" role="group" aria-label="Git 视图">
+          <button id="showChanges" aria-pressed="true">更改</button
+          ><button id="showHistory" aria-pressed="false">历史</button>
+        </div>
+        <p id="gitTotals"></p>
+        <div id="gitChanges">
+          <fieldset id="gitWrite">
+            <form id="gitCommitForm">
+              <textarea
+                id="gitMessage"
+                rows="3"
+                maxlength="16000"
+                placeholder="提交信息"
+                aria-label="提交信息"
+              ></textarea>
+              <button id="commitIndex" type="submit" disabled>
+                提交暂存更改
+              </button>
+            </form>
+          </fieldset>
+          <details open>
+            <summary id="workingSummary">未暂存</summary>
+            <div id="workingFiles"></div>
+          </details>
+          <details open>
+            <summary id="stagedSummary">已暂存</summary>
+            <div id="stagedFiles"></div>
+          </details>
+        </div>
+        <div id="gitHistory" hidden>
+          <div id="commitList"></div>
+          <button id="moreHistory" hidden>加载更多提交</button>
+        </div>
+      </div>
+      <p id="gitError" role="alert" hidden></p>
+    </aside>
+
+    <dialog id="renameDialog" aria-labelledby="renameTitle">
+      <form id="renameForm">
+        <h3 id="renameTitle">重命名任务</h3>
+        <input id="newTitle" aria-label="任务名称" maxlength="180" required />
+        <div class="actions">
+          <button type="button" id="cancelRename">取消</button>
+          <button class="primary">保存</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="filePreview" aria-labelledby="previewTitle">
+      <div class="account-heading">
+        <h3 id="previewTitle"></h3>
+        <button id="closePreview">关闭</button>
+      </div>
+      <div class="preview-tools">
+        <p id="previewArea"></p>
+        <button id="refreshPreview">刷新差异</button>
+      </div>
+      <p id="previewNotice" role="status"></p>
+      <pre id="previewPatch" tabindex="0"></pre>
+    </dialog>
+    <dialog id="publishDialog" aria-labelledby="publishTitle">
+      <form id="publishForm">
+        <div class="account-heading">
+          <h3 id="publishTitle"></h3>
+          <button type="button" id="cancelPublish">关闭</button>
+        </div>
+        <p id="publishHead"></p>
+        <label>远端<select id="publishRemote" required></select></label>
+        <div id="prFields" hidden>
+          <label
+            >目标分支<input id="prBase" maxlength="255" placeholder="例如 main"
+          /></label>
+          <label>PR 标题<input id="prTitle" maxlength="256" /></label>
+          <label
+            >说明<textarea id="prBody" maxlength="64000" rows="3"></textarea>
+          </label>
+        </div>
+        <p id="publishStatus" role="status"></p>
+        <button id="submitPublish" class="primary">推送</button>
+      </form>
+    </dialog>
+    <dialog id="imageViewer" aria-label="截图预览">
+      <button id="closeImage">关闭</button><img id="fullImage" alt="截图原图" />
+    </dialog>
+    <dialog
+      id="machineSettings"
+      aria-labelledby="machineSettingsTitle"
+      class="settings-dialog"
+    >
+      <form id="machineForm">
+        <div class="account-heading">
+          <h3 id="machineSettingsTitle">我的机器</h3>
+          <button type="button" data-close>关闭</button>
+        </div>
+        <p>在每台电脑上用同一 GitHub 账号登录，并连接同一个设备目录。</p>
+        <label
+          >本机名称<input id="deviceName" required maxlength="100"
+        /></label>
+        <label
+          >设备目录地址<input
+            id="deviceUrl"
+            type="url"
+            placeholder="https://sync.example.com"
+        /></label>
+        <p>
+          请使用你信任的目录。连接后，服务会核验登录凭据，并同步设备、项目名称和对话记录。
+        </p>
+        <label class="check"
+          ><input
+            id="acceptJobs"
+            type="checkbox"
+          />允许同账号的其他机器在本机发起和继续任务</label
+        >
+        <label class="check"
+          ><input
+            id="shareLive"
+            type="checkbox"
+          />允许同账号设备查看本机运行进展并处理批准</label
+        >
+        <p>
+          开启后，目录会临时转发当前提问、回复片段、工具名称和批准详情。批准详情可能包含命令、路径或文件内容。
+        </p>
+        <p id="deviceStatus" role="status"></p>
+        <button id="saveDevice" class="primary">保存连接设置</button>
+      </form>
+      <p id="capabilityReport"></p>
+      <button id="storageUsage" type="button">查看本机存储占用</button>
+      <output id="storageSizes" aria-live="polite"></output>
+      <ul id="deviceList" aria-label="我的设备"></ul>
+      <div id="remoteOutbox" aria-label="最近的远程请求"></div>
+    </dialog>
+    <dialog
+      id="engineSettings"
+      aria-labelledby="engineSettingsTitle"
+      class="settings-dialog"
+    >
+      <form id="engineForm">
+        <div class="account-heading">
+          <h3 id="engineSettingsTitle">本机引擎配置</h3>
+          <button type="button" data-close>关闭</button>
+        </div>
+        <label
+          >引擎<select id="profileEngine">
+            <option value="codex">Codex</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="claude">Claude</option>
+          </select></label
+        >
+        <label
+          >CLI 程序<input
+            id="engineFile"
+            placeholder="自动查找本机程序" /></label
+        ><button id="browseEngine" type="button">选择程序…</button>
+        <label
+          >模型名称<input
+            id="engineModel"
+            maxlength="120"
+            placeholder="使用默认模型"
+        /></label>
+        <label id="keyField"
+          >API Key<input
+            id="engineKey"
+            type="password"
+            autocomplete="new-password"
+        /></label>
+        <label id="clearKeyField" class="check"
+          ><input id="clearEngineKey" type="checkbox" />移除已保存的 Key</label
+        >
+        <p id="engineHint"></p>
+        <p id="engineStatus" role="status"></p>
+        <button id="saveEngine" class="primary">保存引擎</button>
+      </form>
+    </dialog>
+    <dialog
+      id="remoteDialog"
+      aria-labelledby="remoteTitle"
+      class="settings-dialog"
+    >
+      <form id="remoteForm">
+        <div class="account-heading">
+          <h3 id="remoteTitle">远程任务</h3>
+          <button type="button" data-close>关闭</button>
+        </div>
+        <p id="remoteDestination"></p>
+        <label>项目<select id="remoteProject"></select></label
+        ><label>引擎<select id="remoteEngine"></select></label>
+        <label
+          >任务消息<textarea
+            id="remotePrompt"
+            rows="4"
+            required
+            maxlength="64000"
+          ></textarea>
+        </label>
+        <p id="dispatchStatus" role="status"></p>
+        <button id="newRemoteRequest" type="button" hidden>另发一条</button>
+        <button id="sendRemote" class="primary">发送到目标机器</button>
+      </form>
+    </dialog>
+    <dialog id="accountDialog" aria-labelledby="accountTitle">
+      <div class="account-heading">
+        <h3 id="accountTitle">账号</h3>
+        <button id="closeAccount" class="link">关闭</button>
+      </div>
+      <p id="syncInfo"></p>
+    </dialog>
+    <dialog id="queueEditor" aria-labelledby="queueEditorTitle">
+      <form id="queueEditForm">
+        <h3 id="queueEditorTitle">编辑待发送消息</h3>
+        <p id="queueImages" hidden></p>
+        <textarea
+          id="queueText"
+          aria-label="待发送内容"
+          rows="5"
+          maxlength="64000"
+          required
+        ></textarea>
+        <div class="actions">
+          <button type="button" id="cancelQueueEdit">取消</button
+          ><button class="primary">保存</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="reviewDialog" aria-labelledby="reviewTitle">
+      <div class="account-heading">
+        <h3 id="reviewTitle">确认审阅文件</h3>
+        <button id="cancelReview">关闭</button>
+      </div>
+      <label
+        >新提交的范围
+        <select id="reviewMode">
+          <option value="staged">仅使用已暂存内容</option>
+          <option value="all">包含全部工作区改动</option>
+        </select></label
+      >
+      <p id="reviewStatus" role="status"></p>
+      <ul id="reviewFiles"></ul>
+      <div class="actions">
+        <button id="refreshReview">刷新清单</button
+        ><button id="confirmReview" class="primary" disabled>
+          生成审阅版本
+        </button>
+      </div>
+    </dialog>
     <script src="ui.js"></script>
+    <script src="chat-images.js"></script>
+    <script src="../node_modules/markdown-it/dist/browser/markdown-it.umd.min.js"></script>
+    <script src="markdown.js"></script>
+    <script src="timeline.js"></script>
+    <script src="task-actions.js"></script>
+    <script src="git-ui.js"></script>
+    <script src="machines-ui.js"></script>
+    <script src="remote-activity.js"></script>
+    <script src="model-picker.js"></script>
+    <script src="device-settings.js"></script>
+    <script src="account-ui.js"></script>
   </body>
 </html>

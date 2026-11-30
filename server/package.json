@@ -1,0 +1,11 @@
+{
+  "name": "tarscase-machine-directory",
+  "version": "0.1.1",
+  "private": true,
+  "scripts": {
+    "start": "node directory.cjs"
+  },
+  "dependencies": {
+    "google-auth-library": "11.3.4"
+  }
+}

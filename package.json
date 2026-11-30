@@ -1,15 +1,24 @@
 {
   "name": "tarscase",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Local Windows workspace for coding tasks in isolated Git worktrees",
   "author": "simpledavid",
   "license": "Apache-2.0",
   "main": "src/main.cjs",
+  "tarscaseOAuth": {
+    "githubClientId": "Ov23liWGefCOfblqlFbQ"
+  },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/workspace.test.cjs",
-    "build:win": "electron-builder --win nsis --x64"
+    "test": "node --test test/*.test.cjs",
+    "build:win": "electron-builder --win nsis --x64 --publish never",
+    "pretest": "node build/guard.cjs",
+    "prestart": "node build/guard.cjs",
+    "prebuild:win": "node build/guard.cjs",
+    "release:win": "npm test && npm run build:win && node build/installer-check.cjs",
+    "maintenance": "node src/maintenance.cjs",
+    "postbuild:win": "tar.exe -a -cf dist/tarscase-machine-directory.zip -C server directory.cjs package.json package-lock.json README.md && node build/checksums.cjs"
   },
   "devDependencies": {
     "electron": "44.9.3",
@@ -19,8 +28,18 @@
     "appId": "dev.simpledavid.tarscase.studio",
     "productName": "tarscase",
     "extraResources": [
-      { "from": "LICENSE", "to": "legal/LICENSE" },
-      { "from": "NOTICE", "to": "legal/NOTICE" }
+      {
+        "from": "LICENSE",
+        "to": "legal/LICENSE"
+      },
+      {
+        "from": "NOTICE",
+        "to": "legal/NOTICE"
+      },
+      {
+        "from": "build/engine-guard.exe",
+        "to": "engine-guard.exe"
+      }
     ],
     "files": [
       "src/**/*",
@@ -36,7 +55,14 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "tarscase-${version}-${arch}-setup.${ext}"
+      "artifactName": "tarscase-${version}-${arch}-setup.${ext}",
+      "include": "build/installer.nsh"
     }
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.12.0",
+    "diff": "9.0.0",
+    "markdown-it": "15.0.3",
+    "zod": "4.6.7"
   }
 }

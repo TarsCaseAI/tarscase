@@ -1,2 +1,5 @@
 node_modules/
 dist/
+machine-directory.sqlite*
+
+build/engine-guard.exe

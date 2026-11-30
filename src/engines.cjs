@@ -1,0 +1,269 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const kinds = ['codex', 'claude', 'deepseek'];
+const modelIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:/\[\]-]{0,119}$/;
+function engineId(value = 'codex') {
+  if (!kinds.includes(value)) throw Error('请选择有效的引擎。');
+  return value;
+}
+function saved(store, id) {
+  return JSON.parse(store.getSetting('engine.' + engineId(id)) || '{}');
+}
+function desktopCodex() {
+  if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) return '';
+  const bin = path.join(process.env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin');
+  let latest = '',
+    modified = -1;
+  try {
+    for (const build of fs.readdirSync(bin, { withFileTypes: true })) {
+      if (!build.isDirectory()) continue;
+      const file = path.join(bin, build.name, 'codex.exe');
+      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      if (stat?.isFile() && stat.mtimeMs > modified) {
+        latest = file;
+        modified = stat.mtimeMs;
+      }
+    }
+  } catch (error) {
+    if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code))
+      throw error;
+  }
+  return latest;
+}
+function findProgram(id, configured) {
+  if (configured)
+    return fs.statSync(configured, { throwIfNoEntry: false })?.isFile()
+      ? configured
+      : '';
+  const name =
+    (id === 'codex' ? 'codex' : 'claude') +
+    (process.platform === 'win32' ? '.exe' : '');
+  const dirs = (process.env.PATH || '')
+    .split(path.delimiter)
+    .filter((dir) => path.isAbsolute(dir));
+  return (
+    dirs
+      .map((dir) => path.join(dir, name))
+      .find((file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile()) ||
+    (id === 'codex' ? desktopCodex() : '')
+  );
+}
+function profile(store, id) {
+  const config = saved(store, id);
+  const file =
+    config.file || (id === 'codex' ? store.getSetting('codex') : '') || '';
+  const program = findProgram(id, file);
+  return {
+    id,
+    file,
+    program,
+    model: config.model || '',
+    hasKey: !!config.key,
+    ready: !!program && (id !== 'deepseek' || !!config.key),
+  };
+}
+function saveProfile(store, vault, id, input) {
+  const current = saved(store, id);
+  const model = String(input.model || '').trim(),
+    file = String(input.file || '').trim();
+  if (model && !modelIdPattern.test(model)) throw Error('模型名称无效。');
+  if (
+    file &&
+    (!path.isAbsolute(file) ||
+      (process.platform === 'win32' &&
+        path.extname(file).toLowerCase() !== '.exe') ||
+      !findProgram(id, file))
+  )
+    throw Error('请选择本机有效的 CLI 可执行文件。');
+  let key = input.clearKey ? undefined : current.key;
+  if (input.key) {
+    if (
+      id === 'codex' ||
+      typeof input.key !== 'string' ||
+      input.key.length > 4096 ||
+      /\s/.test(input.key)
+    )
+      throw Error('API Key 格式无效。');
+    key = vault.seal(input.key);
+  }
+  store.setSetting('engine.' + id, JSON.stringify({ file, model, key }));
+  if (id === 'codex') store.setSetting('codex', file);
+  return profile(store, id);
+}
+function command(store, vault, id = 'codex', model) {
+  const p = profile(store, id);
+  if (!p.ready) throw Error('请先在执行机器上配置 ' + id + ' 的程序和凭据。');
+  const result = { engine: id, file: p.program, model: model || p.model };
+  if (id === 'codex') return result;
+  const key = saved(store, id).key;
+  if (key) {
+    const env = { ...process.env };
+    for (const name of Object.keys(env))
+      if (/^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_TOKEN)/i.test(name))
+        delete env[name];
+    if (id === 'deepseek') {
+      result.model ||= 'deepseek-flash';
+      Object.assign(env, {
+        ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+        ANTHROPIC_AUTH_TOKEN: vault.open(key),
+        ANTHROPIC_MODEL: result.model,
+        ANTHROPIC_DEFAULT_OPUS_MODEL: result.model,
+        ANTHROPIC_DEFAULT_SONNET_MODEL: result.model,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: result.model,
+        CLAUDE_CODE_SUBAGENT_MODEL: result.model,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      });
+    } else
+      Object.assign(env, {
+        ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+        ANTHROPIC_API_KEY: vault.open(key),
+      });
+    result.env = env;
+  }
+  return result;
+}
+function validatePermission(mode) {
+  if (mode !== null && !['ask', 'auto', 'full'].includes(mode))
+    throw Error('无效的运行权限。');
+}
+function readModelOptions(value) {
+  if (value == null) return null;
+  const { model, effort = null, tier = null } = value;
+  if (typeof model !== 'string' || !modelIdPattern.test(model))
+    throw Error('模型名称无效。');
+  for (const option of [effort, tier]) {
+    if (
+      option !== null &&
+      (typeof option !== 'string' || !/^[a-z][a-z0-9_-]{0,39}$/.test(option))
+    )
+      throw Error('模型选项无效。');
+  }
+  return { model, effort, tier };
+}
+function invocation(
+  command,
+  task,
+  thread,
+  images,
+  prompt,
+  permission = null,
+  options = null,
+) {
+  validatePermission(permission);
+  const selected = options?.model || command.model;
+  const model = selected ? ['--model', selected] : [];
+  if (task.engine === 'codex' && permission) {
+    const sandbox = task.project === null ? 'read-only' : 'workspace-write';
+    return {
+      args: ['app-server'],
+      protocol: 'codex',
+      thread,
+      settings: {
+        cwd: task.folder,
+        ...(selected && { model: selected }),
+        sandbox: permission === 'full' ? 'danger-full-access' : sandbox,
+        approvalPolicy: permission === 'full' ? 'never' : 'on-request',
+        approvalsReviewer: permission === 'auto' ? 'auto_review' : 'user',
+      },
+      turn: options && {
+        model: selected,
+        ...(options.effort && { effort: options.effort }),
+        ...(options.tier && { serviceTier: options.tier }),
+      },
+      input: [
+        { type: 'text', text: prompt },
+        ...images.map((path) => ({ type: 'localImage', path })),
+      ],
+    };
+  }
+  if (task.engine === 'codex')
+    return {
+      args: [
+        'exec',
+        '--sandbox',
+        task.project === null ? 'read-only' : 'workspace-write',
+        ...(task.project === null ? ['--skip-git-repo-check'] : []),
+        ...model,
+        '--json',
+        ...(thread ? ['resume', thread] : []),
+        ...images.map((f) => '--image=' + f),
+        ...(images.length ? ['--'] : []),
+        '-',
+      ],
+      input: prompt,
+    };
+  if (task.engine === 'deepseek' && images.length)
+    throw Error('DeepSeek 当前支持文本消息。');
+  const policy = { ask: 'manual', auto: 'auto', full: 'bypassPermissions' }[
+    permission
+  ];
+  const args = [
+    '-p',
+    '--verbose',
+    '--output-format',
+    'stream-json',
+    ...(permission === 'full' ? [] : ['--restricted']),
+    '--strict-mcp-config',
+    '--permission-mode',
+    policy || (task.project === null ? 'dontAsk' : 'acceptEdits'),
+    '--tools',
+    permission === 'full'
+      ? 'default'
+      : task.project === null
+        ? ''
+        : 'Read,Glob,Grep,Edit,Write',
+    ...model,
+    ...(options?.effort ? ['--effort', options.effort] : []),
+    ...(task.engine === 'claude' && options?.tier
+      ? [
+          '--settings',
+          JSON.stringify({ fastMode: options.tier === 'priority' }),
+        ]
+      : []),
+    ...(thread ? ['--resume', thread] : []),
+  ];
+  if (!images.length && !permission) return { args, input: prompt };
+  const content = [
+    { type: 'text', text: prompt },
+    ...images.map((file) => ({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: {
+          '.png': 'image/png',
+          '.jpeg': 'image/jpeg',
+          '.webp': 'image/webp',
+        }[path.extname(file)],
+        data: fs.readFileSync(file).toString('base64'),
+      },
+    })),
+  ];
+  const message = { type: 'user', message: { role: 'user', content } };
+  if (permission)
+    return {
+      args: [
+        ...args,
+        '--input-format',
+        'stream-json',
+        '--permission-prompt-tool',
+        'stdio',
+      ],
+      protocol: 'claude',
+      input: message,
+      policy,
+    };
+  return {
+    args: [...args, '--input-format', 'stream-json'],
+    input: JSON.stringify(message) + '\n',
+  };
+}
+module.exports = {
+  kinds,
+  engineId,
+  profile,
+  saveProfile,
+  command,
+  invocation,
+  validatePermission,
+  readModelOptions,
+};

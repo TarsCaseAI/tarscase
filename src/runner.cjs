@@ -1,38 +1,542 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
-const { spawn, execFileSync } = require('node:child_process');
+const { randomUUID, createHash } = require('node:crypto');
 const { field } = require('./workspace.cjs');
+const chatImages = require('./chat-images.cjs');
+const { validatePermission, readModelOptions } = require('./engines.cjs');
+const { createEngineAgent } = require('./acp-agent.cjs');
+const { AcpTurn } = require('./acp-client.cjs');
+const { startChanges, finishChanges } = require('./turn-changes.cjs');
+
+const { ownership } = require('./process-guard.cjs');
+const threadId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 class Runner {
-  constructor(workspace, command) {
+  constructor(
+    workspace,
+    command,
+    canDispatch = () => true,
+    onSettled = () => {},
+    slots = new (require('./capacity.cjs').EngineSlots)(),
+  ) {
     this.workspace = workspace;
+    this.slots = slots;
+    this.slotKey = (id) => workspace.data + '|' + id;
     this.command = command;
-    this.children = new Map();
+    this.canDispatch = canDispatch;
+    this.onSettled = onSettled;
+    this.editing = new Set();
+    this.continuing = new Set();
+    this.automatic = new Set();
+    this.queueErrors = new Map();
+    this.sessions = new Map();
+    this.unwritten = new Map();
     this.db = workspace.db;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.migrate();
+      this.db.exec('COMMIT');
+      this.slots.register(this.db);
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  migrate() {
     this.db.exec(`CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY,
       task TEXT NOT NULL REFERENCES tasks(id), prompt TEXT NOT NULL,
-      state TEXT NOT NULL, pid INTEGER, detail TEXT, started INTEGER NOT NULL)`);
+      state TEXT NOT NULL, pid INTEGER, detail TEXT, started INTEGER NOT NULL,
+      thread TEXT, reply TEXT)`);
+    const columns = this.db.prepare('PRAGMA table_info(runs)').all();
+    if (!columns.some((column) => column.name === 'revision'))
+      this.db.exec(
+        'ALTER TABLE runs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0',
+      );
+    for (const name of [
+      'guard',
+      'thread',
+      'reply',
+      'model_options',
+      'change_note',
+    ]) {
+      if (!columns.some((column) => column.name === name))
+        this.db.exec('ALTER TABLE runs ADD COLUMN ' + name + ' TEXT');
+    }
+    this.db
+      .exec(`CREATE TABLE IF NOT EXISTS pending_inputs(id TEXT PRIMARY KEY,task TEXT NOT NULL REFERENCES tasks(id),prompt TEXT NOT NULL, images INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS pending_task ON pending_inputs(task);
+      CREATE TABLE IF NOT EXISTS withdrawn_inputs(id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id));
+      CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY, task TEXT NOT NULL, digest TEXT NOT NULL, draft TEXT);
+      CREATE TABLE IF NOT EXISTS submission_images(run TEXT NOT NULL REFERENCES submissions(id),name TEXT NOT NULL,bytes BLOB NOT NULL,PRIMARY KEY(run,name));
+      CREATE INDEX IF NOT EXISTS runs_task ON runs(task);
+      CREATE TABLE IF NOT EXISTS run_messages (
+        position INTEGER PRIMARY KEY, run TEXT NOT NULL REFERENCES runs(id),
+        item TEXT, text TEXT NOT NULL, UNIQUE(run, item)
+      );
+      CREATE TABLE IF NOT EXISTS run_tools (
+        run TEXT NOT NULL REFERENCES runs(id), item TEXT NOT NULL, title TEXT,
+        kind TEXT, status TEXT, approval TEXT, detail TEXT, PRIMARY KEY(run,item)
+      );
+      CREATE TABLE IF NOT EXISTS run_changes (
+        run TEXT NOT NULL REFERENCES runs(id), path TEXT NOT NULL, patch TEXT NOT NULL,
+        PRIMARY KEY(run,path)
+      )`);
+    this.db.exec(
+      'CREATE TABLE IF NOT EXISTS queue_revision(task TEXT PRIMARY KEY,n INTEGER NOT NULL)',
+    );
+    for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
+      const row = op === 'DELETE' ? 'OLD' : 'NEW';
+      this.db.exec(
+        `CREATE TRIGGER IF NOT EXISTS queue_revision_${op} AFTER ${op} ON pending_inputs BEGIN INSERT INTO queue_revision VALUES(${row}.task,1) ON CONFLICT(task) DO UPDATE SET n=n+1; END`,
+      );
+    }
+    const pendingColumns = this.db
+      .prepare('PRAGMA table_info(pending_inputs)')
+      .all();
+    // Keep the reconnect cursor and its persisted projection in the same SQLite write.
+    for (const table of ['run_messages', 'run_tools']) {
+      for (const event of ['INSERT', 'UPDATE'])
+        this.db
+          .exec(`CREATE TRIGGER IF NOT EXISTS ${table}_revision_${event} AFTER ${event} ON ${table}
+          BEGIN UPDATE runs SET revision=revision+1 WHERE id=NEW.run; END`);
+    }
+    this.db
+      .exec(`CREATE TRIGGER IF NOT EXISTS run_state_revision AFTER UPDATE OF state ON runs
+      WHEN OLD.state != NEW.state BEGIN UPDATE runs SET revision=revision+1 WHERE id=NEW.id; END`);
+    for (const name of ['permission', 'model_options']) {
+      if (!pendingColumns.some((column) => column.name === name))
+        this.db.exec('ALTER TABLE pending_inputs ADD COLUMN ' + name + ' TEXT');
+    }
   }
-  latest(task) {
+  history(task) {
     return this.db
-      .prepare('SELECT * FROM runs WHERE task=? ORDER BY rowid DESC LIMIT 1')
+      .prepare(
+        `SELECT id, started, substr(prompt, 1, 72) AS preview
+      FROM runs WHERE task=? ORDER BY rowid DESC`,
+      )
+      .all(task);
+  }
+  historyPage(task, before) {
+    if (!Number.isSafeInteger(before) || before < 1)
+      throw Error('无效的历史位置。');
+    const rows = this.db
+      .prepare(
+        'SELECT rowid AS seq,id,started,substr(prompt,1,72) AS preview FROM runs WHERE task=? AND rowid<? ORDER BY rowid DESC LIMIT 51',
+      )
+      .all(task, before);
+    const more = rows.length > 50;
+    if (more) rows.pop();
+    const remaining = this.db
+      .prepare('SELECT count(*) AS n FROM runs WHERE task=? AND rowid<?')
+      .get(task, before).n;
+    return { rows, remaining, next: more ? rows.at(-1).seq : null };
+  }
+  timeline(task, before = Number.MAX_SAFE_INTEGER) {
+    if (!Number.isSafeInteger(before) || before < 1)
+      throw Error('无效的历史位置。');
+    const turns = this.db
+      .prepare(
+        'SELECT r.rowid AS seq,r.id,r.prompt,r.reply,r.state,r.detail,r.started,r.change_note AS changeNote,t.engine FROM runs r JOIN tasks t ON t.id=r.task WHERE r.task=? AND r.rowid<? ORDER BY r.rowid DESC LIMIT 10',
+      )
+      .all(task, before);
+    for (const turn of turns) {
+      turn.reply = this.reply(turn);
+      turn.imageCount =
+        this.db
+          .prepare('SELECT count(*) AS n FROM submission_images WHERE run=?')
+          .get(turn.id).n ||
+        chatImages.paths(this.workspace.data, turn.id).length;
+      turn.tools = this.db
+        .prepare(
+          'SELECT item,title,kind,status,approval,detail FROM run_tools WHERE run=? ORDER BY rowid',
+        )
+        .all(turn.id);
+      turn.changes = this.db
+        .prepare('SELECT path FROM run_changes WHERE run=? ORDER BY path')
+        .all(turn.id);
+    }
+    return turns;
+  }
+  turnPatch(task, run, path) {
+    const row = this.db
+      .prepare(
+        'SELECT patch FROM run_changes c JOIN runs r ON r.id=c.run WHERE r.task=? AND r.id=? AND c.path=?',
+      )
+      .get(task, run, path);
+    if (!row) throw Error('当前对话没有这条文件差异。');
+    return row.patch;
+  }
+  recordTool(run, update) {
+    this.db
+      .prepare(
+        `INSERT INTO run_tools(run,item,title,kind,status,approval,detail) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(run,item) DO UPDATE SET title=coalesce(?,run_tools.title,excluded.title),
+        kind=coalesce(excluded.kind,run_tools.kind), approval=coalesce(excluded.approval,run_tools.approval),
+        status=CASE WHEN (run_tools.status IN ('completed','failed') AND excluded.status IN ('pending','in_progress'))
+                    OR (run_tools.status='in_progress' AND excluded.status='pending')
+               THEN run_tools.status ELSE coalesce(excluded.status,run_tools.status) END,
+        detail=coalesce(excluded.detail,run_tools.detail)`,
+      )
+      .run(
+        run,
+        update.toolCallId,
+        update.title || update.approvalTitle || null,
+        update.kind || null,
+        update.status || null,
+        update.approval || null,
+        typeof update.rawOutput === 'string'
+          ? update.rawOutput.slice(0, 500)
+          : null,
+        update.title || null,
+      );
+  }
+  reply(run) {
+    const messages = this.db
+      .prepare('SELECT text FROM run_messages WHERE run=? ORDER BY position')
+      .all(run.id);
+    return messages.length
+      ? messages.map((m) => m.text).join('\n\n')
+      : run.reply;
+  }
+  pending(task) {
+    return this.db
+      .prepare(
+        'SELECT id,prompt,images,permission,model_options FROM pending_inputs WHERE task=? ORDER BY rowid',
+      )
+      .all(task);
+  }
+  submit(
+    task,
+    input,
+    images = [],
+    id = randomUUID(),
+    permission = null,
+    selection = null,
+    creation = null,
+    hold = false,
+  ) {
+    validatePermission(permission);
+    if (!threadId.test(id) || !threadId.test(task))
+      throw Error('无效的消息编号。');
+    const options = readModelOptions(selection);
+    const items = chatImages.validate(images);
+    const prompt = field(input || (items.length ? '请看图。' : ''), 64000);
+    const source = creation && {
+      project: creation.project ?? null,
+      branch: creation.branch ?? null,
+      engine: creation.engine,
+    };
+    if (
+      source &&
+      (id !== task || !['codex', 'claude', 'deepseek'].includes(source.engine))
+    )
+      throw Error('无效的新任务。');
+    const draft = JSON.stringify({
+      task,
+      prompt,
+      permission,
+      options,
+      source,
+      images: items.length,
+    });
+    const digest = createHash('sha256')
+      .update(
+        JSON.stringify([
+          draft,
+          ...items.map((i) =>
+            createHash('sha256').update(i.bytes).digest('hex'),
+          ),
+        ]),
+      )
+      .digest('hex');
+    const saved = this.db
+      .prepare('SELECT digest,draft FROM submissions WHERE id=?')
+      .get(id);
+    if (saved && saved.digest !== digest)
+      throw Error('消息编号已用于不同的内容或设置。');
+    if (saved && !saved.draft) return id;
+    if (!saved) {
+      if (this.slots.queued() >= 256)
+        throw Error('待处理消息已达上限，请先处理已有队列。');
+      const legacy = this.db
+        .prepare(
+          'SELECT task FROM runs WHERE id=? UNION ALL SELECT task FROM pending_inputs WHERE id=? UNION ALL SELECT task FROM withdrawn_inputs WHERE id=?',
+        )
+        .get(id, id, id);
+      if (legacy) throw Error('旧记录的消息编号已使用，请核对原消息。');
+      if (source && this.db.prepare('SELECT 1 FROM tasks WHERE id=?').get(task))
+        throw Error('新任务编号已存在。');
+      if (source?.project) this.workspace.project(source.project);
+      const engine = source?.engine || this.workspace.editable(task).engine;
+      if (items.length && engine === 'deepseek')
+        throw Error('DeepSeek 当前支持文本消息。');
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db
+          .prepare('INSERT INTO submissions VALUES(?,?,?,?)')
+          .run(id, task, digest, draft);
+        const put = this.db.prepare(
+          'INSERT INTO submission_images VALUES(?,?,?)',
+        );
+        for (const item of items) put.run(id, item.name, item.bytes);
+        this.db.exec('COMMIT');
+      } catch (error) {
+        if (this.db.isTransaction) this.db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+    this.admit(id, JSON.parse(draft), hold);
+    return id;
+  }
+  admit(id, { task, prompt, permission, options, source, images }, hold) {
+    if (
+      source &&
+      !this.db.prepare('SELECT 1 FROM tasks WHERE id=?').get(task)
+    ) {
+      const title = Array.from(prompt.split(/\r?\n/)[0]).slice(0, 60).join('');
+      if (source.project)
+        this.workspace.createTask(
+          source.project,
+          title,
+          source.branch,
+          source.engine,
+          task,
+        );
+      else this.workspace.createChat(title, source.engine, task);
+    }
+    const current = this.workspace.editable(task);
+    if (
+      source &&
+      (current.engine !== source.engine || current.project !== source.project)
+    )
+      throw Error('任务身份已变化。');
+    const ready =
+      !hold &&
+      this.status(task)?.state !== 'running' &&
+      !this.pending(task).length;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          'INSERT INTO pending_inputs(id,task,prompt,images,permission,model_options) VALUES(?,?,?,?,?,?)',
+        )
+        .run(
+          id,
+          task,
+          prompt,
+          images,
+          permission,
+          options && JSON.stringify(options),
+        );
+      this.db.prepare('UPDATE submissions SET draft=NULL WHERE id=?').run(id);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+    if (ready) {
+      try {
+        this.resumeQueue(task);
+      } catch (error) {
+        this.queueErrors.set(task, error.message);
+      }
+    }
+  }
+  storedImages(id) {
+    const rows = this.db
+      .prepare(
+        'SELECT name,bytes FROM submission_images WHERE run=? ORDER BY name',
+      )
+      .all(id);
+    return rows.length
+      ? rows.map((row) => ({
+          mime: 'image/' + path.extname(row.name).slice(1),
+          bytes: Buffer.from(row.bytes),
+        }))
+      : chatImages.read(this.workspace.data, id);
+  }
+  queued(task, id) {
+    const row = this.db
+      .prepare(
+        'SELECT id,prompt,images FROM pending_inputs WHERE task=? AND id=?',
+      )
+      .get(task, id);
+    if (!row) throw Error('这条消息已开始或已撤回。');
+    return row;
+  }
+  beginEdit(task, id) {
+    const row = this.queued(task, id);
+    this.editing.add(id);
+    return row;
+  }
+  endEdit(task, id, text) {
+    this.queued(task, id);
+    if (text !== null)
+      this.db
+        .prepare('UPDATE pending_inputs SET prompt=? WHERE task=? AND id=?')
+        .run(field(text, 64000), task, id);
+    this.editing.delete(id);
+    this.continueQueue(task);
+  }
+  withdraw(task, id) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.queued(task, id);
+      this.db.prepare('DELETE FROM submission_images WHERE run=?').run(id);
+      this.db.prepare('INSERT INTO withdrawn_inputs VALUES(?,?)').run(id, task);
+      this.db
+        .prepare('DELETE FROM pending_inputs WHERE task=? AND id=?')
+        .run(task, id);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+    this.editing.delete(id);
+    chatImages.remove(this.workspace.data, id);
+    this.continueQueue(task);
+  }
+  pauseQueues() {
+    for (const row of this.db.prepare('SELECT id FROM pending_inputs').all())
+      this.slots.waiting.delete(this.slotKey(row.id));
+    this.automatic.clear();
+    this.continuing.clear();
+    this.editing.clear();
+  }
+  releaseEditors() {
+    const find = this.db.prepare('SELECT task FROM pending_inputs WHERE id=?');
+    for (const id of this.editing) {
+      const queued = find.get(id);
+      if (!queued) continue;
+      this.automatic.delete(this.latest(queued.task)?.id);
+      this.continuing.delete(queued.task);
+    }
+    this.editing.clear();
+  }
+  activeTask() {
+    return this.db
+      .prepare(
+        `SELECT t.id, t.project FROM runs r JOIN tasks t ON t.id=r.task
+      WHERE r.state='running' AND t.archived=0 ORDER BY
+      EXISTS(SELECT 1 FROM run_tools u WHERE u.run=r.id AND u.approval='waiting') DESC, r.rowid DESC LIMIT 1`,
+      )
+      .get();
+  }
+  rememberBackgroundTask() {
+    const task = this.activeTask();
+    if (task) this.workspace.setSetting('desktop.backgroundTask', task.id);
+  }
+  reconnectTask() {
+    const saved = this.workspace.getSetting('desktop.backgroundTask');
+    const task =
+      this.activeTask() ||
+      (saved &&
+        this.db
+          .prepare('SELECT id,project FROM tasks WHERE id=? AND archived=0')
+          .get(saved));
+    if (saved) this.workspace.setSetting('desktop.backgroundTask', '');
+    return task || null;
+  }
+  recoverInterrupted() {
+    for (const row of this.db
+      .prepare(
+        'SELECT id,draft FROM submissions WHERE draft IS NOT NULL ORDER BY rowid',
+      )
+      .all()) {
+      try {
+        this.admit(row.id, JSON.parse(row.draft), true);
+      } catch (error) {
+        this.queueErrors.set(JSON.parse(row.draft).task, error.message);
+      }
+    }
+    const stale = this.db
+      .prepare("SELECT id,pid,guard FROM runs WHERE state='running'")
+      .all();
+    if (!stale.length) return;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.rememberBackgroundTask();
+      for (const row of stale)
+        if (ownership(row) === 'gone')
+          this.finish(
+            row.id,
+            'interrupted',
+            '后台进程曾退出，执行结果待核实。请核对后再继续。',
+          );
+      this.db.exec('COMMIT');
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  resumeQueue(task) {
+    this.ensureIdle(task);
+    const row = this.db
+      .prepare(
+        'SELECT id,prompt,permission,model_options FROM pending_inputs WHERE task=? ORDER BY rowid LIMIT 1',
+      )
+      .get(task);
+    if (!row) {
+      this.continuing.delete(task);
+      this.queueErrors.delete(task);
+      return;
+    }
+    if (this.editing.has(row.id)) return;
+    this.queueErrors.delete(task);
+    this.continuing.delete(task);
+    const launch = () => {
+      if (!this.canDispatch() || this.editing.has(row.id)) return false;
+      const current = this.pending(task)[0];
+      if (current?.id !== row.id || this.status(task)?.state === 'running')
+        return false;
+      try {
+        this.start(
+          task,
+          current.prompt,
+          [],
+          row.id,
+          true,
+          current.permission,
+          JSON.parse(current.model_options),
+        );
+        return true;
+      } catch (error) {
+        this.queueErrors.set(task, error.message);
+        return false;
+      }
+    };
+    if (this.slots.active.has(this.slotKey(row.id))) return row.id;
+    if (this.slots.acquire(this.slotKey(row.id), launch) && !launch()) {
+      this.slots.release(this.slotKey(row.id));
+      throw Error(this.queueErrors.get(task) || '队列已变化。');
+    }
+    return row.id;
+  }
+  continueQueue(task) {
+    if (!this.continuing.has(task) || !this.canDispatch()) return;
+    try {
+      this.resumeQueue(task);
+    } catch (e) {
+      this.queueErrors.set(task, e.message);
+      this.continuing.delete(task);
+    }
+  }
+  latest(task, compact = false) {
+    return this.db
+      .prepare(
+        'SELECT ' +
+          (compact
+            ? 'id,state,detail,started,revision,pid,guard,model_options'
+            : '*') +
+          ' FROM runs WHERE task=? ORDER BY rowid DESC LIMIT 1',
+      )
       .get(task);
   }
-  status(task) {
-    const run = this.latest(task);
+  status(task, compact = false) {
+    const run = this.latest(task, compact);
     if (!run) return null;
-    if (run.state === 'running' && !this.children.has(run.id)) {
-      let alive = false;
-      if (run.pid) {
-        try {
-          process.kill(run.pid, 0);
-          alive = true;
-        } catch (error) {
-          alive = error.code === 'EPERM';
-        }
-      }
-      if (!alive) {
+    if (run.state === 'running' && !this.sessions.has(run.id)) {
+      if (ownership(run) === 'gone') {
         this.finish(
           run.id,
           'interrupted',
@@ -47,99 +551,308 @@ class Runner {
     if (this.status(task)?.state === 'running')
       throw new Error('请等当前运行结束。');
   }
-  finish(id, state, detail) {
-    this.children.delete(id);
-    this.db
-      .prepare(
-        'UPDATE runs SET state=?,detail=?,pid=NULL WHERE id=? AND state=?',
-      )
-      .run(state, detail, id, 'running');
+  ensureSettled(task) {
+    this.ensureIdle(task);
+    if (this.pending(task).length)
+      throw Error('请先继续发送或撤回队列中的消息。');
   }
-  start(taskId, input) {
+  finish(id, state, detail) {
+    let row;
+    try {
+      this.db.exec('SAVEPOINT finish_run');
+      try {
+        this.db
+          .prepare(
+            `UPDATE run_tools SET
+      status=CASE WHEN status IS NULL OR status IN ('pending','in_progress') THEN 'unconfirmed' ELSE status END,
+      approval=CASE WHEN approval='waiting' THEN 'cancelled' ELSE approval END WHERE run=?
+      AND (status IS NULL OR status IN ('pending','in_progress') OR approval='waiting')`,
+          )
+          .run(id);
+        row = this.db
+          .prepare(
+            'UPDATE runs SET state=?,detail=?,pid=NULL WHERE id=? AND state=? RETURNING task',
+          )
+          .get(state, detail, id, 'running');
+        this.db.exec('RELEASE finish_run');
+      } catch (e) {
+        // SQLITE_FULL can already have rolled back the transaction.
+        if (this.db.isTransaction)
+          this.db.exec('ROLLBACK TO finish_run; RELEASE finish_run');
+        throw e;
+      }
+    } catch (error) {
+      if (!this.sessions.has(id)) throw error;
+      if (!this.unwritten.has(id)) {
+        const timer = setTimeout(() => {
+          this.unwritten.delete(id);
+          this.finish(id, state, detail);
+        }, 3000);
+        timer.unref();
+        this.unwritten.set(id, timer);
+      }
+      return;
+    }
+    this.sessions.delete(id);
+    this.slots.release(this.slotKey(id));
+    const automatic = this.automatic.delete(id);
+    if (
+      row &&
+      automatic &&
+      state === 'done' &&
+      this.pending(row.task).length &&
+      this.canDispatch()
+    ) {
+      this.continuing.add(row.task);
+      this.continueQueue(row.task);
+    }
+    this.onSettled();
+  }
+  answerApproval(task, run, id, allow) {
+    const session = this.sessions.get(run);
+    if (!session || typeof allow !== 'boolean' || this.status(task)?.id !== run)
+      throw Error('这项批准请求已结束。');
+    session.answer(id, allow);
+  }
+  images(task, run) {
+    if (
+      !this.db
+        .prepare('SELECT 1 FROM runs WHERE task=? AND id=?')
+        .get(task, run)
+    )
+      throw Error('当前对话没有这条记录。');
+    return this.storedImages(run);
+  }
+  start(
+    taskId,
+    input,
+    images = [],
+    id = randomUUID(),
+    queued = false,
+    permission = null,
+    options = null,
+  ) {
     this.ensureIdle(taskId);
+    if (!queued)
+      return this.submit(taskId, input, images, id, permission, options);
     const task = this.workspace.editable(taskId);
-    const prompt = field(input, 64000);
-    const command = this.command();
-    const id = randomUUID();
+    const prompt = field(
+      input || (images.length ? '请看这张图片。' : ''),
+      64000,
+    );
+    const guard = process.platform === 'win32' ? randomUUID() : null;
+    const command = { ...this.command(task.engine, options?.model), guard };
+    const thread = this.latest(taskId)?.thread ?? null;
     const folder = path.join(this.workspace.data, 'logs');
     fs.mkdirSync(folder, { recursive: true });
-    const fd = fs.openSync(path.join(folder, id + '.log'), 'wx');
+    const logFile = path.join(folder, id + '.log');
+    const fd = fs.openSync(logFile, 'a');
+    let recorded = false;
     try {
-      this.workspace.reopen(taskId);
-      this.db
-        .prepare("INSERT INTO runs VALUES (?,?,?,'running',NULL,NULL,?)")
-        .run(id, taskId, prompt, Date.now());
-      const child = spawn(
-        command.file,
-        [
-          ...(command.prefix || []),
-          'exec',
-          '--sandbox',
-          'workspace-write',
-          '-',
-        ],
-        {
-          cwd: task.folder,
-          windowsHide: true,
-          stdio: ['pipe', fd, fd],
-          shell: false,
+      const content = [
+        { type: 'text', text: prompt },
+        ...this.storedImages(id).map(({ bytes, mime }) => ({
+          type: 'image',
+          mimeType: mime,
+          data: bytes.toString('base64'),
+        })),
+      ];
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (
+          queued &&
+          !this.db
+            .prepare('DELETE FROM pending_inputs WHERE task=? AND id=?')
+            .run(taskId, id).changes
+        )
+          throw Error('这条消息已开始或已撤回。');
+        this.workspace.reopen(taskId);
+        this.db
+          .prepare(
+            "INSERT INTO runs(id,task,prompt,state,started,thread,model_options,guard) VALUES (?,?,?,'running',?,?,?,?)",
+          )
+          .run(
+            id,
+            taskId,
+            prompt,
+            Date.now(),
+            thread,
+            options && JSON.stringify(options),
+            guard,
+          );
+        this.db.exec('COMMIT');
+      } catch (e) {
+        if (this.db.isTransaction) this.db.exec('ROLLBACK');
+        throw e;
+      }
+      recorded = true;
+      const adapter = createEngineAgent({
+        command,
+        task,
+        thread,
+        fd,
+        onSpawn: (pid) =>
+          this.db.prepare('UPDATE runs SET pid=? WHERE id=?').run(pid, id),
+        onThread: (nativeId) =>
+          this.db
+            .prepare('UPDATE runs SET thread=? WHERE id=?')
+            .run(nativeId, id),
+      });
+      const append = this.db
+        .prepare(`INSERT INTO run_messages(run,item,text) VALUES (?,?,?)
+        ON CONFLICT(run,item) DO UPDATE SET text=run_messages.text || excluded.text`);
+      const session = new AcpTurn(
+        adapter,
+        (item, text) => append.run(id, item, text),
+        (update) => this.recordTool(id, update),
+        (caps) =>
+          this.workspace.setSetting(
+            'engine.capabilities.' + task.engine,
+            JSON.stringify(caps),
+          ),
+      );
+      this.sessions.set(id, session);
+      this.automatic.add(id);
+      this.runTurn(id, task, () =>
+        session.run(task, !!thread, content, permission, options),
+      ).then(
+        (reason) => {
+          fs.closeSync(fd);
+          this.finish(
+            id,
+            reason === 'end_turn' ? 'done' : 'interrupted',
+            reason,
+          );
+        },
+        (error) => {
+          fs.closeSync(fd);
+          this.finish(id, 'failed', error.message);
         },
       );
-      this.children.set(id, child);
-      this.db
-        .prepare('UPDATE runs SET pid=? WHERE id=?')
-        .run(child.pid ?? null, id);
-      child.once('error', (error) => this.finish(id, 'failed', error.message));
-      child.once('close', (code, signal) =>
-        this.finish(
-          id,
-          code === 0 ? 'done' : 'failed',
-          signal || 'exit ' + code,
-        ),
-      );
-      child.stdin.on('error', () => {}); // Early exit is reported by the child.
-      child.stdin.end(prompt, 'utf8');
     } catch (error) {
-      this.finish(id, 'failed', error.message);
-      throw error;
-    } finally {
       fs.closeSync(fd);
+      if (recorded) this.finish(id, 'failed', error.message);
+      throw error;
     }
     return id;
+  }
+  async runTurn(id, task, execute) {
+    if (task.project === null) return execute();
+    const note = this.db.prepare('UPDATE runs SET change_note=? WHERE id=?');
+    note.run('本轮未能取得完整的工作树差异。', id);
+    const baseline = await startChanges(task.folder).catch(() => null);
+    try {
+      return await execute();
+    } finally {
+      if (baseline) {
+        const result = await finishChanges(baseline).catch(() => null);
+        if (result) {
+          this.db.exec('BEGIN');
+          try {
+            const insert = this.db.prepare(
+              'INSERT INTO run_changes(run,path,patch) VALUES (?,?,?)',
+            );
+            for (const file of result.files)
+              insert.run(id, file.path, file.patch);
+            note.run(result.note, id);
+            this.db.exec('COMMIT');
+          } catch {
+            if (this.db.isTransaction) this.db.exec('ROLLBACK');
+            // Keep the capture note; recording a preview does not change the engine result.
+          }
+        }
+      }
+    }
   }
   stop(task) {
     const run = this.status(task);
     if (!run || run.state !== 'running') return;
-    const child = this.children.get(run.id);
-    if (!child || !child.pid)
+    const session = this.sessions.get(run.id);
+    if (!session)
       throw new Error('这个进程由上次打开的应用启动，请在系统中检查它。');
-    if (process.platform === 'win32') {
-      const killer = path.join(
-        process.env.SystemRoot,
-        'System32',
-        'taskkill.exe',
-      );
-      execFileSync(killer, ['/PID', String(child.pid), '/T', '/F'], {
-        windowsHide: true,
-        timeout: 15000,
-      });
-    } else {
-      child.kill('SIGTERM');
+    this.automatic.delete(run.id);
+    return this.cancelAndWait(run, session);
+  }
+  async cancelAndWait(run, session) {
+    await session.cancel();
+    const end = Date.now() + 15000;
+    while (
+      this.sessions.has(run.id) ||
+      (run.guard && ownership(run) !== 'gone')
+    ) {
+      if (Date.now() >= end) throw Error('已请求停止，进程树尚未确认退出。');
+      await new Promise((resolve) => setTimeout(resolve, 60));
     }
   }
-  output(task) {
-    const run = this.status(task);
-    if (!run) return { run: null, log: '' };
+  output(task, runId, view) {
+    const latest = this.status(task, view?.summary);
+    const run =
+      runId == null || runId === latest?.id
+        ? latest
+        : this.db
+            .prepare('SELECT * FROM runs WHERE task=? AND id=?')
+            .get(task, runId);
+    if (runId != null && !run) throw new Error('当前任务没有这条运行记录。');
+    const session = this.sessions.get(latest?.id);
+    const activity =
+      latest?.state === 'running'
+        ? this.unwritten.has(latest.id)
+          ? '正在重试保存执行结果'
+          : !session
+            ? '后台已断连，正在核对进程'
+            : session.cancelled
+              ? '正在取消'
+              : session.approval
+                ? '等待批准'
+                : Date.now() - session.lastEvent > 120000
+                  ? '引擎已超过两分钟没有更新'
+                  : '运行中'
+        : null;
+    const cursor =
+      view?.summary &&
+      JSON.stringify([
+        task,
+        latest?.id,
+        latest?.revision,
+        session?.approval?.id,
+        activity,
+        this.queueErrors.get(task),
+        this.db.prepare('SELECT n FROM queue_revision WHERE task=?').get(task)
+          ?.n,
+      ]);
+    if (cursor && cursor === view.cursor) return { unchanged: true, cursor };
+    const result = {
+      cursor,
+      run: run ?? null,
+      log: '',
+      running: latest?.state === 'running',
+      latestId: latest?.id,
+      timelineCursor: latest && latest.id + ':' + latest.revision,
+      approval: this.sessions.get(latest?.id)?.approval,
+      pending: this.pending(task),
+      queueError: this.queueErrors.get(task),
+    };
+    result.modelOptions = JSON.parse(
+      (result.pending.at(-1) || latest)?.model_options || null,
+    );
+    result.activity = activity;
+    if (!run) return result;
+    if (view?.summary) {
+      delete run.reply;
+      delete run.prompt;
+      return result;
+    }
+    run.reply = this.reply(run);
     const file = path.join(this.workspace.data, 'logs', run.id + '.log');
-    if (!fs.existsSync(file)) return { run, log: '' };
+    if (!fs.existsSync(file)) return result;
     const fd = fs.openSync(file, 'r');
     try {
       const size = fs.fstatSync(fd).size;
       const buffer = Buffer.alloc(Math.min(size, 65536));
       const n = fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
-      const log =
+      result.log =
         (size > buffer.length ? '…\n' : '') + buffer.toString('utf8', 0, n);
-      return { run, log };
+      return result;
     } finally {
       fs.closeSync(fd);
     }

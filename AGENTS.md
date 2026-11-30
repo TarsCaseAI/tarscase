@@ -1,0 +1,16 @@
+# tarscase 开发约定
+
+编写、修改或审查代码时，参考个人技能 `ub-mode`。修改范围、测试方式及提交和推送授权以用户当前要求和本仓库约定为准。
+
+## 源码参考顺序
+
+1. **主要参考 Lody**。设计或调整功能时，先阅读 Lody 中对应的实现和测试。[LodyAI/Lody](https://github.com/LodyAI/Lody)
+2. **其次参考 Orca**。需要补充实现细节或比较不同做法时，再查阅 Orca 的对应模块。[stablyai/orca](https://github.com/stablyai/orca)
+
+右侧 Git 面板以 Orca 的变更分组、暂存操作和提交历史为参考。[Orca 源码](https://github.com/stablyai/orca/tree/33751fd037a7df75974c99f4668d27ea51c11bdc/src/renderer/src/components/right-sidebar/source-control)
+
+多机器以 Lody 的设备身份、所属用户和在线状态为参考，同账号的远端项目和对话按设备分组。[Lody 机器登记](https://github.com/LodyAI/Lody/blob/2977bb6d533c21e6431b28637e8751539db9af9d/apps/cli/src/lib/message-handler.ts)
+
+## 视觉设计参考
+
+tarscase 的名字来自电影《星际穿越》中的两台智能机器人 TARS 和 CASE。设计界面、应用图标和品牌图形时，可参考它们的分段矩形结构、金属表面和不同姿态。

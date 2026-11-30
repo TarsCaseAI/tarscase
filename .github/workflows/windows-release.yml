@@ -1,0 +1,55 @@
+name: Windows reliability
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+    inputs:
+      previous_tag:
+        description: Earlier stable release tag to test (defaults to the closest older release)
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm ci --prefix server
+      - name: Find the previous Windows installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ inputs.previous_tag }}
+        run: |
+          $version = [version](Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = $env:PREVIOUS_TAG
+          if (!$tag) {
+            $tags = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
+            if ($LASTEXITCODE) { throw 'Could not list previous releases.' }
+            $tag = $tags | Where-Object { $_ -cmatch '^v\d+\.\d+\.\d+$' -and [version]$_.Substring(1) -lt $version } |
+              Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
+          }
+          if (!$tag) {
+            Write-Host '::notice::No earlier published stable release. The same-version rollback tests still run.'
+            exit 0
+          }
+          if ($tag -cnotmatch '^v\d+\.\d+\.\d+$' -or [version]$tag.Substring(1) -ge $version) { throw 'Expected an older stable vX.Y.Z tag.' }
+          $name = "tarscase-$($tag.Substring(1))-x64-setup.exe"
+          gh release download $tag -R $env:GITHUB_REPOSITORY -p $name -D $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { throw "Could not download $name from $tag." }
+          "TARSCASE_PREVIOUS_INSTALLER=$(Join-Path $env:RUNNER_TEMP $name)" >> $env:GITHUB_ENV
+      - run: npm run release:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarscase-windows
+          path: |
+            dist/*-x64-setup.exe
+            dist/tarscase-machine-directory.zip
+            dist/SHA256SUMS.txt

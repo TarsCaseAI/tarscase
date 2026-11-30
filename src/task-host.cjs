@@ -1,0 +1,599 @@
+const { app, dialog, shell, safeStorage, powerMonitor } = require('electron');
+const { spawn } = require('node:child_process');
+const { desktopLink } = require('./desktop-link.cjs');
+const { Workspace } = require('./workspace.cjs');
+const { Accounts } = require('./accounts.cjs');
+const {
+  AccountSpaces,
+  MachineClient,
+  accountKey,
+  endpoint,
+} = require('./machines.cjs');
+const engines = require('./engines.cjs');
+const { modelCatalog } = require('./acp-client.cjs');
+const { randomBytes, createHash } = require('node:crypto');
+const os = require('node:os');
+
+const profile = app.getPath('userData');
+const handlers = new Map();
+let desktop,
+  idleTimer,
+  activeCalls = 0;
+let accounts,
+  hostStore,
+  spaces,
+  machines,
+  machineSession,
+  syncError = '';
+const defaultSyncUrl =
+  process.env.TARSCASE_SYNC_URL || require('../package.json').tarscaseSyncUrl;
+function deviceSettings(store) {
+  return {
+    url: store.getSetting('machine.url') ?? defaultSyncUrl ?? '',
+    name: store.getSetting('machine.name') || os.hostname(),
+    accept: store.getSetting('machine.accept') === 'yes',
+    live: store.getSetting('machine.live') === 'yes',
+  };
+}
+function updateMachines(force = false) {
+  const state = accounts.status();
+  const serial = state.workspaceOpen
+    ? hostStore.getSetting('oauth.session')
+    : null;
+  if (serial === machineSession && !force) return;
+  if (serial !== machineSession) spaces?.pauseQueues();
+  machines?.disconnect();
+  machines = null;
+  machineSession = serial;
+  syncError = '';
+  if (!serial || !desktop) return;
+  try {
+    const owner = accountKey(state.account);
+    const { store, runner } = spaces.get(state.account);
+    const settings = deviceSettings(store);
+    if (!settings.url) return;
+    const address = endpoint(settings.url);
+    const keyName =
+      defaultSyncUrl && address === endpoint(defaultSyncUrl)
+        ? 'machine.key'
+        : 'machine.key.' +
+          createHash('sha256')
+            .update(owner + '|' + address)
+            .digest('hex');
+    let key = accounts.read(keyName);
+    if (!key) {
+      key = randomBytes(32).toString('hex');
+      hostStore.setSetting(keyName, accounts.seal(key));
+    }
+    machines = new MachineClient({
+      url: address,
+      key,
+      name: settings.name,
+      store,
+      runner,
+      engines: () =>
+        desktop && store.getSetting('machine.accept') === 'yes'
+          ? engines.kinds.filter((id) => engines.profile(store, id).ready)
+          : [],
+      proof: () => {
+        const proof = accounts.syncProof();
+        if (proof.owner !== owner || machineSession !== serial)
+          throw Error('账号已切换。');
+        return proof;
+      },
+    });
+    machines.start();
+  } catch (e) {
+    syncError = e.message;
+  }
+}
+function requireSameSession(serial) {
+  accounts.requireWorkspace();
+  if (hostStore.getSetting('oauth.session') !== serial)
+    throw Error('账号已切换，请重试。');
+}
+function quitWhenIdle() {
+  if (desktop || activeCalls || spaces?.running()) return;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(async () => {
+    if (desktop || activeCalls || spaces.running()) return;
+    const client = machines;
+    if (client?.sharing) {
+      // A previous upload may have captured the turn before it ended.
+      await client.inFlight?.catch(() => {});
+      if (desktop || activeCalls || spaces.running() || client !== machines)
+        return;
+      await client.sync().catch(() => {});
+    }
+    if (!desktop && !activeCalls && !spaces.running()) app.quit();
+  }, 1200);
+}
+function startDesktop() {
+  clearTimeout(idleTimer);
+  const args = [
+    ...(process.defaultApp ? [app.getAppPath()] : []),
+    '--tarscase-desktop',
+  ];
+  const child = spawn(process.execPath, args, {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  const connection = { child, ready: false, closing: false };
+  desktop = connection;
+  connection.link = desktopLink(
+    child,
+    async (method, args) => {
+      const fn = handlers.get(method);
+      if (desktop !== connection || !fn) throw Error('未知桌面请求。');
+      activeCalls++;
+      try {
+        return await fn(...args);
+      } finally {
+        activeCalls--;
+        quitWhenIdle();
+      }
+    },
+    (message) => {
+      if (desktop !== connection) return;
+      if (message === 'ready') connection.ready = true;
+      if (message === 'closing') connection.closing = true;
+      if (message === 'releaseEditors') spaces.releaseEditors();
+    },
+  );
+  function detach() {
+    if (desktop !== connection) return;
+    desktop = null;
+    accounts.cancel();
+    spaces.detachDesktop();
+    if (machines?.sharing) {
+      machines.sync().catch(() => {});
+    } else {
+      machines?.disconnect();
+      machines = null;
+    }
+    quitWhenIdle();
+  }
+  connection.detach = detach;
+  child.once('disconnect', detach);
+  child.once('exit', detach);
+  child.once('error', (error) => {
+    detach();
+    dialog.showErrorBox('无法打开 tarscase', error.message);
+  });
+  updateMachines(!machines);
+}
+async function openWindow() {
+  const current = desktop;
+  if (current && !current.closing && current.child.connected) {
+    if (!current.ready || (await current.link.call('focus').catch(() => false)))
+      return;
+  }
+  if (desktop && desktop !== current) return;
+  current?.detach();
+  startDesktop();
+}
+function chooseFile(options) {
+  if (!desktop) throw Error('桌面窗口已关闭。');
+  return desktop.link.call('openDialog', options);
+}
+function bindAccount(name, fn) {
+  handlers.set(name, fn);
+}
+function bind(name, fn) {
+  bindAccount(name, async (...args) => {
+    const session = accounts.requireWorkspace();
+    const serial = hostStore.getSetting('oauth.session');
+    const result = await fn(spaces.get(session), ...args);
+    requireSameSession(serial);
+    return result;
+  });
+}
+function gitOperation({ store, runner }, method, task, ...args) {
+  const serial = hostStore.getSetting('oauth.session');
+  return require('./git-worker.cjs').execute(
+    store,
+    task,
+    method,
+    [task, ...args],
+    () => {
+      requireSameSession(serial);
+      if (method === 'merge') runner.ensureSettled(task);
+      else if (method !== 'savedReview') runner.ensureIdle(task);
+    },
+  );
+}
+const vault = {
+  seal: (value) => accounts.seal(value),
+  open: (sealed) =>
+    JSON.parse(safeStorage.decryptString(Buffer.from(sealed, 'base64'))),
+};
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => {
+    if (app.isReady() && hostStore) openWindow();
+  });
+  app.whenReady().then(() => {
+    powerMonitor.on('resume', () => machines?.wake().catch(() => {}));
+    hostStore = new Workspace(profile);
+    accounts = new Accounts({
+      store: hostStore,
+      safeStorage,
+      open: (url) => shell.openExternal(url),
+      defaults: require('../package.json').tarscaseOAuth,
+      googleClientFile: process.env.TARSCASE_GOOGLE_CLIENT_FILE,
+      changed: () => {
+        updateMachines();
+        desktop?.link.notify('accountChanged');
+      },
+    });
+    let previous;
+    try {
+      previous = accounts.read('oauth.session')?.account;
+    } catch {}
+    spaces = new AccountSpaces(
+      hostStore,
+      previous,
+      (store, id, model) => engines.command(store, vault, id, model),
+      process.env.TARSCASE_LEGACY_OWNER,
+      (key) => {
+        const state = accounts.status();
+        return state.workspaceOpen && accountKey(state.account) === key;
+      },
+      quitWhenIdle,
+    );
+
+    bindAccount('accountStatus', () => accounts.status());
+    bindAccount('enterWorkspace', () => accounts.enterWorkspace());
+    bindAccount('verifyAccount', () => accounts.verify());
+    bindAccount('signIn', (provider) => accounts.login(provider));
+    bindAccount('signOut', () => accounts.logout());
+    bindAccount('cancelSignIn', () => accounts.cancel());
+    bind('projects', ({ store }) => store.projects());
+    bind('navigation', ({ store }, archived) => store.navigation(archived));
+    bind('machineDirectory', async ({ store }, refresh) => {
+      updateMachines();
+      if (refresh === true && machines) await machines.wake().catch(() => {});
+      return (
+        machines?.state() || {
+          configured: !!deviceSettings(store).url,
+          error: syncError,
+          devices: [],
+        }
+      );
+    });
+    bind('revokeDevice', async (_space, id) => {
+      const client = machines;
+      if (!client?.capabilities?.includes('device-revoke'))
+        throw Error('设备目录需要升级。');
+      await client.read('/v1/machines/' + encodeURIComponent(id), 'DELETE');
+      await client.sync();
+      return client.state();
+    });
+    bind('storageUsage', ({ store }) =>
+      require('./maintenance.cjs').backgroundUsage(store.data),
+    );
+    bind('capabilityReport', ({ store }) => ({
+      desktop: require('../package.json').version,
+      schema: store.db.prepare('PRAGMA user_version').get().user_version,
+      directory: machines?.capabilities || [],
+      engines: Object.fromEntries(
+        engines.kinds.map((e) => [
+          e,
+          JSON.parse(store.getSetting('engine.capabilities.' + e) || 'null'),
+        ]),
+      ),
+    }));
+    bind('exportDiagnostics', async ({ store }, id) => {
+      const serial = hostStore.getSetting('oauth.session');
+      const report = require('./maintenance.cjs').diagnose(store.db, id);
+      const client = machines;
+      if (client?.capabilities.includes('diagnostics')) {
+        try {
+          const stages = await client.read(
+            '/v1/diagnostics/' + encodeURIComponent(id),
+          );
+          for (const item of stages) {
+            if (
+              ![
+                'directory',
+                'engine-active',
+                'waiting-approval',
+                'result-synced',
+              ].includes(item.stage)
+            )
+              continue;
+            report.stages.push({
+              stage: item.stage,
+              ...(['accepted', 'failed', 'waiting'].includes(item.state) && {
+                state: item.state,
+              }),
+              time: Number(item.seen || item.created),
+            });
+          }
+        } catch {
+          report.directoryUnavailable = true;
+        }
+      }
+      requireSameSession(serial);
+      const save = await desktop.link.call('saveDialog', {
+        defaultPath: 'tarscase-' + id + '.json',
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      requireSameSession(serial);
+      if (!save.canceled)
+        require('node:fs').writeFileSync(
+          save.filePath,
+          JSON.stringify(report, null, 2),
+          { flag: 'wx' },
+        );
+    });
+    bind('deviceSettings', ({ store }) => deviceSettings(store));
+    bind('saveDevice', async ({ store }, input) => {
+      const url = input.url.trim() ? endpoint(input.url.trim()) : '';
+      const name = input.name.trim();
+      if (!name || name.length > 100 || typeof input.accept !== 'boolean')
+        throw Error('请填写有效的设备名称。');
+      if (input.live !== undefined && typeof input.live !== 'boolean')
+        throw Error('无效的远程批准设置。');
+      store.db.exec('BEGIN IMMEDIATE');
+      try {
+        store.setSetting('machine.url', url);
+        store.setSetting('machine.name', name);
+        store.setSetting('machine.accept', url && input.accept ? 'yes' : 'no');
+        store.setSetting('machine.live', url && input.live ? 'yes' : 'no');
+        store.db.exec('COMMIT');
+      } catch (e) {
+        store.db.exec('ROLLBACK');
+        throw e;
+      }
+      updateMachines(true);
+      if (machines) await machines.sync();
+      else if (syncError) throw Error(syncError);
+      return deviceSettings(store);
+    });
+    bind('remoteDispatch', (_space, target, job) => {
+      if (!machines) throw Error('尚未连接设备目录。');
+      return machines.dispatch(target, job);
+    });
+    bind('remoteReceipt', (_space, id) => {
+      if (!machines) throw Error('尚未连接设备目录。');
+      return machines.receipt(id);
+    });
+    bind('engineProfiles', ({ store }) =>
+      engines.kinds.map((id) => engines.profile(store, id)),
+    );
+    bind('modelCatalog', ({ store }, engine, taskId, projectId) => {
+      const cwd = taskId
+        ? store.task(taskId).folder
+        : projectId
+          ? store.project(projectId).folder
+          : store.data;
+      return modelCatalog(engines.command(store, vault, engine), cwd);
+    });
+    bind('saveEngine', ({ store }, id, input) => {
+      const p = engines.saveProfile(store, vault, id, input);
+      machines?.sync().catch(() => {});
+      return p;
+    });
+    bind('chooseEngineFile', async () => {
+      const r = await chooseFile({
+        title: '选择引擎可执行文件',
+        properties: ['openFile'],
+        filters: [{ name: 'CLI', extensions: ['exe'] }],
+      });
+      return r.canceled ? null : r.filePaths[0];
+    });
+    bind('remoteCatalog', (_space, id) => {
+      if (!machines) throw Error('尚未连接设备目录。');
+      return machines.catalog(id);
+    });
+    bind('remoteTurns', (_space, id, task, before) => {
+      if (!machines) throw Error('尚未连接设备目录。');
+      return machines.turns(id, task, before);
+    });
+    bind('remoteActivity', (_space, device, task, request) => {
+      if (!machines) throw Error('尚未连接设备目录。');
+      return machines.activity(device, task, request);
+    });
+    bind('remoteDecision', (_space, device, task, run, id, allow) => {
+      if (!machines) throw Error('尚未连接设备目录。');
+      return machines.decide(device, task, run, id, allow);
+    });
+    bind('openProject', async ({ store }) => {
+      const serial = hostStore.getSetting('oauth.session');
+      const r = await chooseFile({
+        title: '打开 Git 项目',
+        properties: ['openDirectory'],
+      });
+      if (r.canceled) return null;
+      requireSameSession(serial);
+      return store.openProject(r.filePaths[0]);
+    });
+    bind('chooseCodex', async ({ store }) => {
+      const serial = hostStore.getSetting('oauth.session');
+      const r = await chooseFile({
+        title: '选择 Codex CLI',
+        properties: ['openFile'],
+        filters: [{ name: 'Codex CLI', extensions: ['exe'] }],
+      });
+      requireSameSession(serial);
+      if (!r.canceled) store.setSetting('codex', r.filePaths[0]);
+      return store.getSetting('codex') || '';
+    });
+    bind('codexPath', ({ store }) => {
+      try {
+        return engines.profile(store, 'codex').program;
+      } catch {
+        return '';
+      }
+    });
+    bind('tasks', ({ store }, project, archived) =>
+      store.tasks(project, archived),
+    );
+    bind('gitPanel', ({ store }, scope) => store.gitPanel(scope));
+    bind('gitHistory', ({ store }, scope, head, skip) =>
+      store.gitHistory(scope, head, skip),
+    );
+    bind('gitCommitDetail', ({ store }, scope, hash) =>
+      store.gitCommitDetail(scope, hash),
+    );
+    bind('gitCommitPatch', ({ store }, scope, hash) =>
+      store.gitCommitPatch(scope, hash),
+    );
+    bind('filePatch', ({ store }, scope, version, file, area) =>
+      store.filePatch(scope, version, file, area),
+    );
+    bind('publishOptions', ({ store }, scope, version) =>
+      store.publishOptions(scope, version),
+    );
+    bind('lastPublication', ({ store }, scope, kind) =>
+      store.lastPublication(scope, kind),
+    );
+    bind('pushBranch', ({ store, runner }, scope, version, remote) => {
+      if (scope?.type === 'task') runner.ensureIdle(scope.id);
+      return store.pushBranch(scope, version, remote);
+    });
+    bind('createPullRequest', ({ store, runner }, scope, version, draft) => {
+      if (scope?.type === 'task') runner.ensureIdle(scope.id);
+      return store.createPullRequest(scope, version, draft);
+    });
+    bind('openPullRequest', (_space, url) => {
+      if (
+        typeof url !== 'string' ||
+        !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/i.test(url)
+      )
+        throw Error('无效的 PR 链接。');
+      return shell.openExternal(url);
+    });
+    bind('openWebLink', (_space, href) => {
+      const url = new URL(href);
+      if (!['https:', 'http:'].includes(url.protocol))
+        throw Error('无效的网页链接。');
+      return shell.openExternal(url.href);
+    });
+    bind('changeIndex', ({ store, runner }, scope, version, file, stage) => {
+      if (scope?.type === 'task') runner.ensureIdle(scope.id);
+      store.changeIndex(scope, version, file, stage);
+    });
+    bind(
+      'changeHunk',
+      ({ store, runner }, scope, version, file, area, digest, ordinal) => {
+        if (scope?.type === 'task') runner.ensureIdle(scope.id);
+        store.changeHunk(scope, version, file, area, digest, ordinal);
+      },
+    );
+    bind('commitIndex', ({ store, runner }, scope, version, message) => {
+      if (scope?.type === 'task') runner.ensureIdle(scope.id);
+      store.commitIndex(scope, version, message);
+    });
+    bind('branches', ({ store }, project) => store.branches(project));
+    bind('create', ({ store }, project, title, branch, engine) =>
+      store.createTask(project, title, branch, engine),
+    );
+    bind('renameTask', ({ store }, task, title) =>
+      store.renameTask(task, title),
+    );
+    bind('releaseTree', ({ store, runner }, id) => {
+      runner.ensureSettled(id);
+      return store.releaseArchivedTree(id);
+    });
+    bind('setArchived', ({ store, runner }, task, value) => {
+      if (value) runner.ensureSettled(task);
+      else runner.ensureIdle(task);
+      store.setArchived(task, value);
+    });
+    bind('createChat', ({ store }, title, engine) =>
+      store.createChat(title, engine),
+    );
+    bind('submitComposer', ({ runner }, owner, request, hold = false) => {
+      if (owner !== accountKey(accounts.requireWorkspace()))
+        throw Error('账号已切换。');
+      const { task, id, prompt, images, permission, options, creation } =
+        request;
+      runner.submit(
+        task,
+        prompt,
+        images,
+        id,
+        permission,
+        options,
+        creation,
+        hold === true,
+      );
+      return { id: task, project: runner.workspace.task(task).project };
+    });
+    bind('runImages', ({ runner }, task, run) => runner.images(task, run));
+    bind(
+      'run',
+      ({ runner }, task, prompt, images, requestId, permission, modelOptions) =>
+        runner.submit(
+          task,
+          prompt,
+          images,
+          requestId,
+          permission,
+          modelOptions,
+        ),
+    );
+    bind('answerApproval', ({ runner }, task, run, id, allow) =>
+      runner.answerApproval(task, run, id, allow),
+    );
+    bind('timeline', ({ runner }, task, before) =>
+      runner.timeline(task, before),
+    );
+    bind('turnPatch', ({ runner }, task, run, file) =>
+      runner.turnPatch(task, run, file),
+    );
+    bind('beginQueueEdit', ({ runner }, task, id) =>
+      runner.beginEdit(task, id),
+    );
+    bind('endQueueEdit', ({ runner }, task, id, text) =>
+      runner.endEdit(task, id, text),
+    );
+    bind('withdrawInput', ({ runner }, task, id) => runner.withdraw(task, id));
+    bind('resumeQueue', ({ runner }, task) => runner.resumeQueue(task));
+    bind('stop', ({ runner }, task) => runner.stop(task));
+    bind('savedReview', (space, task) =>
+      gitOperation(space, 'savedReview', task),
+    );
+    bind('reconnectTask', ({ runner }) => runner.reconnectTask());
+    bind('history', ({ runner }, task, before) =>
+      before === undefined
+        ? runner.history(task)
+        : runner.historyPage(task, before),
+    );
+    bind('output', ({ runner }, task, runId, view) =>
+      runner.output(task, runId, view),
+    );
+    bind('previewReview', (space, task, mode) =>
+      gitOperation(space, 'previewReview', task, mode),
+    );
+    bind('review', (space, task, plan) => {
+      if (!plan) throw Error('请先确认审阅文件清单。');
+      return gitOperation(space, 'review', task, plan);
+    });
+    bind('merge', (space, task) => gitOperation(space, 'merge', task));
+    bind('discard', ({ store, runner }, task) => {
+      runner.ensureSettled(task);
+      store.discard(task);
+    });
+    bind('folder', async ({ store }, id) => {
+      const task = store.task(id);
+      store.checkTree(task);
+      const error = await shell.openPath(task.folder);
+      if (error) throw new Error(error);
+    });
+    openWindow();
+  });
+  app.on('window-all-closed', () => {});
+  app.on('before-quit', () => {
+    clearTimeout(idleTimer);
+    accounts?.cancel();
+    machines?.disconnect();
+  });
+  app.on('will-quit', () => {
+    if (hostStore && !spaces?.running()) {
+      spaces?.close();
+      hostStore.close();
+    }
+  });
+}

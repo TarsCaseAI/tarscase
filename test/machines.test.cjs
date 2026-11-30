@@ -1,0 +1,267 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { randomBytes, randomUUID } = require('node:crypto');
+const { Workspace } = require('../src/workspace.cjs');
+const { AccountSpaces, MachineClient } = require('../src/machines.cjs');
+const {
+  createDirectory,
+  providerVerifier,
+} = require('../server/directory.cjs');
+
+function setup() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'tarscase-machines-'));
+}
+test('switching accounts while an engine runs preserves its result and holds its queued input', async (t) => {
+  const { setTimeout: delay } = require('node:timers/promises');
+  const dir = setup(),
+    base = new Workspace(dir),
+    alice = { provider: 'github', id: '1' },
+    bob = { provider: 'github', id: '2' };
+  let active = 'github:1';
+  const cli = path.join(dir, 'cli.cjs');
+  fs.writeFileSync(
+    cli,
+    "const value=require('fs').readFileSync(0,'utf8'); setTimeout(()=>console.log(JSON.stringify({type:'result',result:value})),100)",
+  );
+  const spaces = new AccountSpaces(
+    base,
+    alice,
+    () => ({ file: process.execPath, prefix: [cli] }),
+    undefined,
+    (key) => active === key,
+  );
+  t.after(() => {
+    spaces.close();
+    base.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const a = spaces.get(alice),
+    task = a.store.createChat('private A', 'claude');
+  const id = randomUUID(),
+    pending = randomUUID();
+  a.runner.submit(task.id, 'alpha', [], id);
+  a.runner.submit(task.id, 'held', [], pending);
+  active = 'github:2';
+  spaces.pauseQueues();
+  const b = spaces.get(bob),
+    other = b.store.createChat('private B', 'claude');
+  b.runner.submit(other.id, 'beta', [], id);
+  for (let i = 0; i < 300 && spaces.running(); i++) await delay(25);
+  assert.equal(a.runner.output(task.id).run.reply, 'alpha');
+  assert.equal(b.runner.output(other.id).run.reply, 'beta');
+  assert.equal(a.runner.pending(task.id)[0].id, pending);
+  assert.throws(() => b.store.task(task.id));
+});
+test('account workspaces keep the saved legacy owner and separate identical provider IDs', () => {
+  const dir = setup();
+  const base = new Workspace(dir);
+  const a = { provider: 'github', id: '42' },
+    b = { provider: 'google', id: '42' };
+  const spaces = new AccountSpaces(base, a, () => {
+    throw Error('unused CLI');
+  });
+  const old = spaces.get(a),
+    other = spaces.get(b);
+  try {
+    assert.equal(old.store, base);
+    old.store.db
+      .prepare('INSERT INTO projects VALUES (?,?)')
+      .run('one', 'private repo');
+    assert.deepEqual(other.store.projects(), []);
+    assert.throws(() => other.store.project('one'));
+    assert.equal(spaces.get({ ...a, name: 'renamed' }), old);
+  } finally {
+    spaces.close();
+    base.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+test('an unassigned legacy project stays private across logins and restarts until its owner is specified', () => {
+  const dir = setup();
+  const base = new Workspace(dir);
+  const owner = { provider: 'github', id: '51' };
+  const other = { provider: 'google', id: '51' };
+  const command = () => {
+    throw Error('unused CLI');
+  };
+  let spaces;
+  try {
+    base.db
+      .prepare('INSERT INTO projects VALUES (?,?)')
+      .run('old', 'old-project');
+    spaces = new AccountSpaces(base, undefined, command);
+    const otherStore = spaces.get(other).store;
+    assert.deepEqual(otherStore.projects(), []);
+    otherStore.db
+      .prepare('INSERT INTO projects VALUES (?,?)')
+      .run('new', 'new-project');
+    spaces.close();
+    spaces = new AccountSpaces(base, other, command, 'google:51');
+    assert.equal(spaces.get(other).store.project('new').folder, 'new-project');
+    assert.throws(() => spaces.get(other).store.project('old'));
+    assert.deepEqual(spaces.get(owner).store.projects(), []);
+    spaces.close();
+    spaces = new AccountSpaces(base, other, command, 'github:51');
+    assert.equal(spaces.get(owner).store.project('old').folder, 'old-project');
+    assert.equal(spaces.get(other).store.project('new').folder, 'new-project');
+  } finally {
+    spaces?.close();
+    base.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+test('two installations browse the same account, including offline history, while other accounts and expired sessions cannot read it', async (t) => {
+  const dir = setup();
+  let now = Date.now();
+  const service = createDirectory({
+    file: path.join(dir, 'registry.sqlite'),
+    now: () => now,
+    verify: async (provider, credential) => {
+      if (!['alice', 'bob'].includes(credential)) throw Error('invalid');
+      return { owner: provider + ':' + credential, expires: now + 3600000 };
+    },
+  });
+  await new Promise((resolve) => service.listen(0, '127.0.0.1', resolve));
+  const clients = [];
+  t.after(async () => {
+    for (const { client, store } of clients) {
+      client.stop();
+      store.close();
+    }
+    await service.closeDirectory();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const url = 'http://127.0.0.1:' + service.address().port;
+  const project = randomUUID(),
+    task = randomUUID();
+  async function machine(name, credential, seed = false) {
+    const store = new Workspace(path.join(dir, name + credential));
+    const { Runner } = require('../src/runner.cjs');
+    new Runner(store, () => {
+      throw Error('unused CLI');
+    });
+    if (seed) {
+      store.db
+        .prepare('INSERT INTO projects VALUES (?,?)')
+        .run(project, path.join('local-private', 'example'));
+      store.db
+        .prepare(
+          'INSERT INTO tasks(id,project,title,folder,base,target,state,created) VALUES(?,?,?,?,?,?,?,?)',
+        )
+        .run(
+          task,
+          project,
+          '设计笔记',
+          'private path',
+          'base',
+          'main',
+          'open',
+          1,
+        );
+      store.db
+        .prepare(
+          'INSERT INTO runs(id,task,prompt,state,started,reply) VALUES(?,?,?,?,?,?)',
+        )
+        .run(randomUUID(), task, '你好', 'done', 2, '完成');
+    }
+    const client = new MachineClient({
+      url,
+      key: randomBytes(32).toString('hex'),
+      name,
+      store,
+      proof: () => ({
+        provider: 'github',
+        credential,
+        owner: 'github:' + credential,
+      }),
+    });
+    clients.push({ client, store });
+    await client.sync();
+    return client;
+  }
+  const a = await machine('desk', 'alice', true),
+    b = await machine('laptop', 'alice');
+  assert.equal(b.state().devices.length, 2);
+  const catalog = await b.catalog(a.id);
+  assert.equal(catalog[0].name, 'example');
+  assert.equal(catalog[0].tasks[0].title, '设计笔记');
+  assert.ok(!JSON.stringify(catalog).includes('private'));
+  const turns = await b.turns(a.id, task);
+  assert.equal(turns[0].reply, '完成');
+  const regular = a.store.createChat('截图问题');
+  a.store.db
+    .prepare(
+      'INSERT INTO runs(id,task,prompt,state,started,reply) VALUES(?,?,?,?,?,?)',
+    )
+    .run(randomUUID(), regular.id, '截图里有什么', 'done', now, '已回答');
+  await a.sync();
+  const chatGroup = (await b.catalog(a.id)).find(
+    (group) => group.name === '普通对话',
+  );
+  assert.equal(chatGroup.tasks[0].id, regular.id);
+  assert.equal((await b.turns(a.id, regular.id))[0].reply, '已回答');
+  const stranger = await machine('desk', 'bob');
+  assert.equal(stranger.state().devices.length, 1);
+  await assert.rejects(stranger.catalog(a.id));
+  await assert.rejects(stranger.turns(a.id, task));
+  now += 90000;
+  await b.sync();
+  assert.equal(b.state().devices.find((d) => d.id === a.id).online, false);
+  assert.equal((await b.turns(a.id, task))[0].prompt, '你好');
+  const oldToken = b.token;
+  now += 31 * 60000;
+  assert.equal(
+    (
+      await fetch(url + '/v1/machines/' + a.id, {
+        headers: { Authorization: 'Bearer ' + oldToken },
+      })
+    ).status,
+    401,
+  );
+  assert.equal((await b.turns(a.id, task))[0].reply, '完成');
+  const add = a.store.db.prepare(
+    'INSERT INTO runs(id,task,prompt,state,started,reply) VALUES(?,?,?,?,?,?)',
+  );
+  for (let i = 1; i <= 12; i++)
+    add.run(randomUUID(), task, 'turn ' + i, 'done', now + i, 'reply');
+  add.run(randomUUID(), task, 'pending', 'running', now + 13, '');
+  await a.sync();
+  await a.sync();
+  const newest = await b.turns(a.id, task);
+  assert.equal(newest.length, 10);
+  assert.equal(newest[0].prompt, 'turn 12');
+  const older = await b.turns(a.id, task, newest.at(-1).seq);
+  assert.deepEqual(
+    older.map((turn) => turn.prompt),
+    ['turn 2', 'turn 1', '你好'],
+  );
+  await a.disconnect();
+  await assert.rejects(a.catalog(b.id));
+});
+
+test('GitHub directory verification binds the account to the configured OAuth app', async (t) => {
+  let app = 'configured';
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://api.github.com/applications/configured/token');
+    assert.deepEqual(JSON.parse(options.body), { access_token: 'test-token' });
+    assert.equal(
+      options.headers.Authorization,
+      'Basic ' + Buffer.from('configured:server-only').toString('base64'),
+    );
+    return Response.json({
+      app: { client_id: app },
+      user: { id: 52, login: 'display-name' },
+    });
+  });
+  const verify = providerVerifier({
+    GITHUB_CLIENT_ID: 'configured',
+    GITHUB_CLIENT_SECRET: 'server-only',
+  });
+  assert.equal((await verify('github', 'test-token')).owner, 'github:52');
+  app = 'different';
+  await assert.rejects(verify('github', 'test-token'));
+  await assert.rejects(verify('local', 'test-token'));
+});

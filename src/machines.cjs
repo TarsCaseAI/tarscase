@@ -1,0 +1,713 @@
+const path = require('node:path');
+const fs = require('node:fs');
+const { createHash, randomUUID } = require('node:crypto');
+const { Workspace } = require('./workspace.cjs');
+const { Runner } = require('./runner.cjs');
+const { RemoteOutbox } = require('./remote-outbox.cjs');
+const hash = (value) => createHash('sha256').update(value).digest('hex');
+function accountKey(account) {
+  if (
+    !['github', 'google'].includes(account?.provider) ||
+    typeof account.id !== 'string' ||
+    !account.id
+  )
+    throw Error('账号身份无效。');
+  return account.provider + ':' + account.id;
+}
+function accountDirectory(base, key) {
+  return path.join(base.data, 'accounts', hash(key));
+}
+class AccountSpaces {
+  constructor(base, previous, command, adopt, active = () => true, onSettled) {
+    this.base = base;
+    this.slots = new (require('./capacity.cjs').EngineSlots)();
+    this.command = command;
+    this.active = active;
+    this.onSettled = onSettled;
+    this.open = new Map();
+    let legacy = base.getSetting('workspace.legacyOwner');
+    if (!legacy)
+      legacy = previous
+        ? accountKey(previous)
+        : base.projects().length
+          ? 'unassigned'
+          : 'none';
+    if (
+      legacy === 'unassigned' &&
+      /^(github|google):[A-Za-z0-9_-]+$/.test(adopt || '')
+    ) {
+      const dir = accountDirectory(base, adopt);
+      let hasProjects = false;
+      if (fs.existsSync(path.join(dir, 'studio.sqlite'))) {
+        const existing = new Workspace(dir);
+        try {
+          hasProjects = existing.projects().length > 0;
+        } finally {
+          existing.close();
+        }
+      }
+      if (!hasProjects) legacy = adopt;
+      else console.warn('目标账号已有项目。已保留独立工作区与未分配的旧库。');
+    }
+    base.setSetting('workspace.legacyOwner', legacy);
+    this.legacy = legacy;
+  }
+  get(account) {
+    const key = accountKey(account);
+    if (!this.open.has(key)) {
+      const store =
+        key === this.legacy
+          ? this.base
+          : new Workspace(accountDirectory(this.base, key));
+      store.setSetting('workspace.owner', key);
+      const runner = new Runner(
+        store,
+        (engine, model) => this.command(store, engine, model),
+        () => this.active(key),
+        this.onSettled,
+        this.slots,
+      );
+      // Only the profile's single task host opens account runners.
+      runner.recoverInterrupted();
+      this.open.set(key, { store, runner });
+    }
+    return this.open.get(key);
+  }
+  running() {
+    return [...this.open.values()].some((s) => s.runner.sessions.size);
+  }
+  pauseQueues() {
+    for (const { runner } of this.open.values()) runner.pauseQueues();
+  }
+  releaseEditors() {
+    for (const { runner } of this.open.values()) runner.releaseEditors();
+  }
+  detachDesktop() {
+    this.releaseEditors();
+    for (const { runner } of this.open.values())
+      runner.rememberBackgroundTask();
+  }
+  close() {
+    for (const { store } of this.open.values())
+      if (store !== this.base) store.close();
+  }
+}
+function endpoint(address) {
+  const url = new URL(address);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !(url.protocol === 'https:' || (loopback && url.protocol === 'http:'))
+  )
+    throw Error('同步服务需要 HTTPS，本机调试可用回环地址。');
+  return url.href.replace(/\/$/, '');
+}
+class MachineClient {
+  constructor({ url, key, name, store, proof, runner, engines = () => [] }) {
+    this.url = endpoint(url);
+    this.key = key;
+    this.id = hash(key);
+    this.name = name;
+    this.store = store;
+    this.proof = proof;
+    this.runner = runner;
+    this.engines = engines;
+    this.capabilities = [];
+    this.revision = 0;
+    this.controller = new AbortController();
+    this.retryAt = 0;
+    this.serverRetryAt = 0;
+    this.failures = 0;
+    this.healthySince = 0;
+    this.lastWake = -Infinity;
+    this.devices = [];
+    this.error = '';
+    this.sentCatalog = null;
+    store.db.exec(
+      'CREATE TABLE IF NOT EXISTS received_jobs(destination TEXT,id TEXT,digest TEXT,permission TEXT,PRIMARY KEY(destination,id))',
+    );
+    store.db.exec(
+      'CREATE TABLE IF NOT EXISTS decision_acks(destination TEXT,id TEXT,data TEXT,PRIMARY KEY(destination,id))',
+    );
+    this.approvalTickets = new Map();
+    this.registrySetting =
+      'machine.destination.' + hash(this.url + '|' + this.id);
+    this.destination = store.getSetting(this.registrySetting);
+    this.outgoing = new RemoteOutbox(store.db);
+    store.db.exec(
+      'CREATE TABLE IF NOT EXISTS synced_turns(destination TEXT,run TEXT,PRIMARY KEY(destination,run))',
+    );
+  }
+  async request(
+    route,
+    method = 'GET',
+    data,
+    token = this.token,
+    signal = this.controller.signal,
+  ) {
+    const closing = method === 'DELETE';
+    if (!closing && Date.now() < this.retryAt)
+      throw Error('设备目录暂时离线，正在等待重连。');
+    let retryAfter = 0;
+    try {
+      const options = {
+        method,
+        redirect: 'error',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+        headers: {
+          ...(token && { Authorization: 'Bearer ' + token }),
+          ...(data && { 'Content-Type': 'application/json' }),
+        },
+        body: data ? JSON.stringify(data) : undefined,
+      };
+      let response;
+      try {
+        response = await fetch(this.url + route, options);
+      } catch (error) {
+        const retryable =
+          method === 'GET' ||
+          route === '/v1/session' ||
+          route === '/v1/history/check' ||
+          /^\/v1\/jobs\/[a-f0-9-]+$/.test(route);
+        if (
+          !retryable ||
+          !['UND_ERR_SOCKET', 'ECONNRESET'].includes(error.cause?.code)
+        )
+          throw error;
+        signal.throwIfAborted();
+        response = await fetch(this.url + route, options);
+      }
+      if (response.status === 429 || response.status === 503) {
+        const after = response.headers.get('Retry-After');
+        if (after)
+          retryAfter = /^\d+$/.test(after)
+            ? Number(after) * 1000
+            : Math.max(0, Date.parse(after) - Date.now()) || 0;
+      }
+      const result = await response.json();
+      if (!response.ok)
+        throw Object.assign(Error(result.error || '设备同步失败。'), {
+          status: response.status,
+        });
+      if (!closing && Date.now() >= this.retryAt) {
+        this.retryAt = 0;
+        this.healthySince ||= Date.now();
+        if (Date.now() - this.healthySince >= 30000) this.failures = 0;
+      }
+      return result;
+    } catch (error) {
+      if (
+        !closing &&
+        !signal.aborted &&
+        (!error.status ||
+          error.status >= 500 ||
+          [408, 429].includes(error.status))
+      ) {
+        const now = Date.now();
+        if (retryAfter > 0)
+          this.serverRetryAt = Math.max(
+            this.serverRetryAt,
+            now + Math.min(retryAfter, 24 * 3600000),
+          );
+        if (now >= this.retryAt) {
+          this.failures = Math.min(this.failures + 1, 7);
+          const delay = Math.min(
+            30000,
+            1000 * 2 ** (this.failures - 1) * (0.8 + Math.random() * 0.4),
+          );
+          this.retryAt = now + delay;
+        }
+        this.retryAt = Math.max(this.retryAt, this.serverRetryAt);
+        this.healthySince = 0;
+      }
+      throw error;
+    }
+  }
+  localCatalog() {
+    const projects = this.store
+      .projects()
+      .map((p) => ({ id: p.id, name: path.basename(p.folder), tasks: [] }));
+    const groups = new Map(projects.map((p) => [p.id, p.tasks]));
+    const chats = [];
+    groups.set(null, chats);
+    for (const row of this.store.db
+      .prepare(
+        'SELECT id,project,title,state,archived,created,engine FROM tasks ORDER BY created DESC,rowid DESC',
+      )
+      .iterate()) {
+      groups.get(row.project)?.push({
+        id: row.id,
+        title: row.title,
+        state: row.state,
+        archived: !!row.archived,
+        created: row.created,
+        engine: row.engine,
+      });
+    }
+    if (chats.length)
+      projects.push({
+        id: '00000000-0000-4000-8000-000000000000',
+        name: '普通对话',
+        tasks: chats,
+      });
+    return projects;
+  }
+  batch(destination) {
+    const db = this.store.db;
+    const rows = db
+      .prepare(
+        `SELECT r.rowid AS seq,r.id,r.task,r.started,r.state,r.prompt,substr(r.reply,1,131073) AS reply,t.engine
+      FROM runs r JOIN tasks t ON t.id=r.task WHERE r.state!='running' AND NOT EXISTS(SELECT 1 FROM synced_turns s WHERE s.destination=? AND s.run=r.id)
+      ORDER BY r.rowid LIMIT 4`,
+      )
+      .all(destination);
+    const messages = db.prepare(
+      'SELECT substr(text,1,131073) AS text FROM run_messages WHERE run=? ORDER BY position',
+    );
+    return rows.map((row) => {
+      let reply = '';
+      for (const m of messages.iterate(row.id)) {
+        reply += (reply ? '\n\n' : '') + m.text;
+        if (reply.length > 131072) break;
+      }
+      reply ||= row.reply || '';
+      return {
+        ...row,
+        reply: reply.slice(0, 131072),
+        truncated: reply.length > 131072,
+      };
+    });
+  }
+  get sharing() {
+    return !!this.runner && this.store.getSetting('machine.live') === 'yes';
+  }
+  liveTurns() {
+    const previous = this.approvalTickets;
+    this.approvalTickets = new Map();
+    if (!this.sharing) return null;
+    if (!this.runner.sessions.size) return [];
+    const db = this.store.db;
+    const turn = db.prepare(
+      'SELECT id AS run, task, revision, substr(prompt,1,300) AS prompt FROM runs WHERE id=?',
+    );
+    const lastText = db.prepare(
+      'SELECT substr(text,-2048) AS text FROM run_messages WHERE run=? ORDER BY position DESC LIMIT 1',
+    );
+    const tools = db.prepare(
+      "SELECT substr(coalesce(title,'工具'),1,160) AS title,coalesce(kind,'other') AS kind,coalesce(status,'pending') AS status FROM run_tools WHERE run=? ORDER BY rowid DESC LIMIT 8",
+    );
+    return [...this.runner.sessions]
+      .sort((a, b) => Number(!!b[1].approval) - Number(!!a[1].approval))
+      .slice(0, 32)
+      .map(([id, session]) => {
+        const row = turn.get(id),
+          approval = session.approval;
+        let remoteApproval = null;
+        if (approval) {
+          if (approval.detail.length > 16384 || approval.title.length > 500)
+            remoteApproval = {
+              id: null,
+              title: '请在执行机器上批准',
+              detail: '操作详情超出远程预览上限。',
+            };
+          else {
+            // Revoking sharing invalidates the ticket even if the local engine keeps waiting.
+            const old = previous.get(id);
+            const ticket =
+              old?.local === approval.id
+                ? old
+                : { id: randomUUID(), local: approval.id };
+            this.approvalTickets.set(id, ticket);
+            remoteApproval = {
+              id: ticket.id,
+              title: approval.title,
+              detail: approval.detail,
+            };
+          }
+        }
+        return {
+          ...row,
+          prompt: row.prompt.slice(0, 300),
+          reply: (lastText.get(id)?.text || '').slice(-2048),
+          tools: tools
+            .all(id)
+            .reverse()
+            .map((t) => ({ ...t, title: t.title.slice(0, 160) })),
+          approval: remoteApproval,
+        };
+      });
+  }
+  receiveDecision(d) {
+    if (
+      this.store.db
+        .prepare('SELECT 1 FROM decision_acks WHERE destination=? AND id=?')
+        .get(this.destination, d.id)
+    )
+      return;
+    const ticket = this.approvalTickets.get(d.run);
+    const current =
+      this.sharing &&
+      ticket?.id === d.id &&
+      typeof d.allow === 'boolean' &&
+      this.runner.sessions.get(d.run)?.approval?.id === ticket.local;
+    const ack = {
+      task: d.task,
+      run: d.run,
+      id: d.id,
+      allow: d.allow,
+      state: current ? 'unconfirmed' : 'expired',
+    };
+    const save = this.store.db.prepare(
+      'INSERT OR REPLACE INTO decision_acks VALUES(?,?,?)',
+    );
+    save.run(this.destination, d.id, JSON.stringify(ack));
+    if (!current) return;
+    this.runner.answerApproval(d.task, d.run, ticket.local, d.allow);
+    ack.state = 'applied';
+    save.run(this.destination, d.id, JSON.stringify(ack));
+  }
+  async checkHistory() {
+    const db = this.store.db;
+    let after = 0;
+    const next = db.prepare(
+      'SELECT r.rowid AS seq,r.task FROM runs r JOIN synced_turns s ON s.run=r.id AND s.destination=? WHERE r.rowid>? ORDER BY r.rowid LIMIT 512',
+    );
+    const unmark = db.prepare(
+      'DELETE FROM synced_turns WHERE destination=? AND run=(SELECT id FROM runs WHERE rowid=?)',
+    );
+    for (;;) {
+      const turns = next.all(this.destination, after);
+      if (!turns.length) return;
+      const { missing } = await this.request('/v1/history/check', 'POST', {
+        turns,
+      });
+      this.controller.signal.throwIfAborted();
+      this.proof();
+      const allowed = new Set(turns.map((t) => t.seq));
+      for (const seq of missing)
+        if (allowed.has(seq)) unmark.run(this.destination, seq);
+      after = turns.at(-1).seq;
+    }
+  }
+  async exchange(proof) {
+    const s = await this.request(
+      '/v1/session',
+      'POST',
+      { provider: proof.provider, credential: proof.credential, key: this.key },
+      null,
+    );
+    this.controller.signal.throwIfAborted();
+    if (s.owner !== proof.owner || s.id !== this.id)
+      throw Error('同步服务返回了不同的账号或设备身份。');
+    this.token = s.token;
+    this.liveVersion = s.liveVersion;
+    this.capabilities = s.capabilities || [];
+    this.historyChecked = false;
+    this.destination = hash(
+      this.url + '|' + s.registry + '|' + s.owner + '|' + this.id,
+    );
+    this.store.setSetting(this.registrySetting, this.destination);
+    this.sentCatalog = null;
+  }
+  async publish() {
+    const proof = this.proof();
+    if (!this.token) await this.exchange(proof);
+    if (!this.historyChecked && this.capabilities.includes('history-check'))
+      await this.checkHistory();
+    this.historyChecked = true;
+    let turns, received, decisions;
+    do {
+      this.controller.signal.throwIfAborted();
+      this.proof();
+      const revision = this.store.db
+        .prepare('SELECT revision FROM catalog_clock WHERE id=1')
+        .get().revision;
+      const changed = this.sentCatalog !== revision;
+      const projects = changed ? this.localCatalog() : undefined;
+      turns = this.batch(this.destination);
+      const data = {
+        name: this.name,
+        confirmWaiting: this.capabilities.includes('delivery-grants')
+          ? this.store.db
+              .prepare(
+                "SELECT id FROM outgoing_jobs WHERE destination=? AND state IN ('waiting','unconfirmed') ORDER BY created LIMIT 256",
+              )
+              .all(this.destination)
+              .map((r) => r.id)
+          : undefined,
+        engines: this.engines(),
+        catalog: projects,
+        turns,
+        ...(this.liveVersion === 1 && {
+          live: this.liveTurns(),
+          resolved: this.store.db
+            .prepare(
+              "SELECT data FROM decision_acks WHERE destination=? AND (? OR json_extract(data,'$.state')!='unconfirmed') ORDER BY rowid LIMIT 32",
+            )
+            .all(
+              this.destination,
+              Number(this.capabilities.includes('approval-receipts')),
+            )
+            .map((r) => JSON.parse(r.data)),
+        }),
+      };
+      const result = await this.request('/v1/sync', 'POST', data);
+      this.controller.signal.throwIfAborted();
+      this.proof();
+      for (const r of data.resolved || [])
+        this.store.db
+          .prepare('DELETE FROM decision_acks WHERE destination=? AND id=?')
+          .run(this.destination, r.id);
+      decisions = this.liveVersion === 1 ? result.decisions || [] : [];
+      for (const d of decisions) this.receiveDecision(d);
+      this.devices = result.devices;
+      this.outbox = result.outbox || [];
+      this.sentCatalog = revision;
+      this.error = '';
+      const mark = this.store.db.prepare(
+        'INSERT OR IGNORE INTO synced_turns VALUES(?,?)',
+      );
+      for (const t of turns) mark.run(this.destination, t.id);
+      received = result.jobs || [];
+      for (const job of received) {
+        this.controller.signal.throwIfAborted();
+        this.proof();
+        let state = 'accepted',
+          detail = '';
+        try {
+          this.receive(job);
+        } catch (e) {
+          state = 'failed';
+          detail = '执行机器未能接收任务，请检查项目、引擎配置和任务状态。';
+        }
+        await this.request('/v1/jobs/' + encodeURIComponent(job.id), 'POST', {
+          state,
+          detail,
+        });
+      }
+    } while (turns.length === 4 || received.length || decisions.length);
+    await this.outgoing.reconcile(this.destination, this.outbox, (...args) => {
+      this.controller.signal.throwIfAborted();
+      this.proof();
+      return this.request(...args);
+    });
+  }
+  receive(job) {
+    const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+    if (
+      !uuid.test(job.id) ||
+      (job.task != null && !uuid.test(job.task)) ||
+      (job.project != null && !uuid.test(job.project)) ||
+      typeof job.prompt !== 'string' ||
+      !job.prompt.trim() ||
+      job.prompt.length > 64000 ||
+      !this.runner ||
+      !this.engines().includes(job.engine)
+    )
+      throw Error('无效任务。');
+    const id = job.task || job.id;
+    const data = JSON.stringify([
+      id,
+      job.project ?? null,
+      job.engine,
+      job.prompt,
+    ]);
+    const digest = hash(data);
+    const scope = this.destination;
+    const receipt = this.store.db
+      .prepare('SELECT * FROM received_jobs WHERE destination=? AND id=?')
+      .get(scope, job.id);
+    if (receipt && receipt.digest !== digest) throw Error('远程请求编号冲突。');
+    const permission = receipt
+      ? receipt.permission
+      : this.sharing
+        ? 'ask'
+        : null;
+    if (!receipt)
+      this.store.db
+        .prepare('INSERT INTO received_jobs VALUES(?,?,?,?)')
+        .run(scope, job.id, digest, permission);
+    if (job.task) {
+      const task = this.store.task(id);
+      if (task.project !== (job.project ?? null) || task.engine !== job.engine)
+        throw Error('目标任务已变化。');
+    }
+    this.runner.submit(
+      id,
+      job.prompt,
+      [],
+      job.id,
+      permission,
+      null,
+      job.task
+        ? null
+        : { project: job.project ?? null, branch: null, engine: job.engine },
+    );
+    this.revision++;
+  }
+  async dispatch(target, job) {
+    this.controller.signal.throwIfAborted();
+    this.proof();
+    if (!this.destination) await this.sync();
+    const scope = this.destination;
+    const id = this.outgoing.save(scope, target, job);
+    await this.sync().catch(() => {});
+    this.controller.signal.throwIfAborted();
+    this.proof();
+    if (scope !== this.destination)
+      throw Error('设备目录身份已变化，请核对原目录的发送记录。');
+    const row = this.outgoing.get(scope, id);
+    if (row.state === 'failed') throw Error(row.detail);
+    return row;
+  }
+  receipt(id) {
+    this.controller.signal.throwIfAborted();
+    this.proof();
+    const local = this.destination && this.outgoing.get(this.destination, id);
+    if (local && local.state !== 'waiting') return Promise.resolve(local);
+    return this.read('/v1/jobs/' + encodeURIComponent(id));
+  }
+  sync() {
+    if (this.inFlight) return this.inFlight;
+    this.inFlight = (async () => {
+      try {
+        try {
+          await this.publish();
+        } catch (e) {
+          if (e.status !== 401 || !this.token) throw e;
+          this.token = null;
+          await this.publish();
+        }
+      } catch (e) {
+        this.error = e.status
+          ? e.message
+          : '设备目录连接失败，请检查服务地址、网络和登录状态。';
+        throw e;
+      } finally {
+        this.inFlight = null;
+      }
+    })();
+    return this.inFlight;
+  }
+  start() {
+    this.sync().catch(() => {});
+    let last = Date.now(),
+      hadLive = false;
+    this.timer = setInterval(() => {
+      if (Date.now() < this.retryAt) return;
+      const live = this.sharing && this.runner.sessions.size > 0;
+      if (
+        this.retryAt ||
+        live ||
+        hadLive ||
+        Date.now() - last >=
+          (this.store.getSetting('machine.accept') === 'yes' ? 5000 : 20000)
+      ) {
+        last = Date.now();
+        this.sync().catch(() => {});
+      }
+      hadLive = live;
+    }, 2000);
+    this.timer.unref();
+  }
+  wake() {
+    const now = Date.now();
+    if (now - this.lastWake < 1000) return this.inFlight || Promise.resolve();
+    this.lastWake = now;
+    this.retryAt = this.serverRetryAt > now ? this.serverRetryAt : 0;
+    return this.sync();
+  }
+  state() {
+    const records = new Map((this.outbox || []).map((r) => [r.id, r]));
+    if (this.destination)
+      for (const row of this.outgoing.list(this.destination))
+        records.set(row.id, row);
+    return {
+      configured: true,
+      localId: this.id,
+      error: this.error,
+      outbox: [...records.values()].sort(
+        (a, b) =>
+          Number(b.state === 'unconfirmed') -
+            Number(a.state === 'unconfirmed') || b.created - a.created,
+      ),
+      capabilities: this.capabilities || [],
+      revision: this.revision,
+      devices: this.devices.map((d) => ({
+        ...d,
+        online: this.error ? null : d.online,
+      })),
+    };
+  }
+  async read(route, method = 'GET', data) {
+    this.controller.signal.throwIfAborted();
+    this.proof();
+    if (!this.token) await this.sync();
+    try {
+      return await this.request(route, method, data);
+    } catch (e) {
+      if (e.status !== 401) throw e;
+      this.token = null;
+      await this.sync();
+      return this.request(route, method, data);
+    }
+  }
+  catalog(id) {
+    return this.read('/v1/machines/' + encodeURIComponent(id));
+  }
+  activityPath(device, task) {
+    return (
+      '/v1/machines/' +
+      encodeURIComponent(device) +
+      '/tasks/' +
+      encodeURIComponent(task) +
+      '/activity'
+    );
+  }
+  async activity(device, task, request) {
+    if (!this.token) await this.sync();
+    if (this.liveVersion !== 1) return { live: null, unsupported: true };
+    return this.read(
+      this.activityPath(device, task) +
+        (request ? '?request=' + encodeURIComponent(request) : ''),
+    );
+  }
+  decide(device, task, run, id, allow) {
+    return this.read(this.activityPath(device, task), 'POST', {
+      run,
+      id,
+      allow,
+    });
+  }
+  turns(id, task, before = Number.MAX_SAFE_INTEGER) {
+    return this.read(
+      '/v1/machines/' +
+        encodeURIComponent(id) +
+        '/tasks/' +
+        encodeURIComponent(task) +
+        '/turns?before=' +
+        encodeURIComponent(before),
+    );
+  }
+  stop() {
+    clearInterval(this.timer);
+    this.controller.abort();
+  }
+  async disconnect() {
+    this.stop();
+    const token = this.token;
+    this.token = null;
+    if (token)
+      await this.request(
+        '/v1/session',
+        'DELETE',
+        undefined,
+        token,
+        AbortSignal.timeout(2500),
+      ).catch(() => {});
+  }
+}
+module.exports = { AccountSpaces, MachineClient, accountKey, endpoint };
