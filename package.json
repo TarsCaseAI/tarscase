@@ -1,0 +1,37 @@
+{
+  "name": "tarscase",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local Windows workspace for coding tasks in isolated Git worktrees",
+  "author": "simpledavid",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/workspace.test.cjs",
+    "build:win": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "44.9.3",
+    "electron-builder": "26.15.3"
+  },
+  "build": {
+    "appId": "dev.simpledavid.tarscase.studio",
+    "productName": "tarscase",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis",
+      "executableName": "tarscase"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "tarscase-${version}-${arch}-setup.${ext}"
+    }
+  }
+}

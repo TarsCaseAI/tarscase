@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>tarscase</title><link rel="stylesheet" href="style.css"></head>
+<body><aside>
+<header class="brand"><span class="mark" aria-hidden="true">▥</span> tarscase</header>
+<div class="rail-heading"><h2>项目</h2><button id="openProject" class="square" title="打开 Git 项目" aria-label="打开 Git 项目">＋</button></div>
+<nav id="projects" aria-label="项目"></nav>
+<footer><button id="chooseCodex">选择 Codex CLI</button><small id="cliState"></small></footer>
+</aside><main>
+<header class="top"><span>本地工作区</span><span id="projectLabel"></span></header>
+<div id="error" role="alert" hidden></div>
+<section id="empty"><div class="emblem" aria-hidden="true">▥</div><h1>打开一个 Git 项目</h1><p>在独立工作树中运行 Codex，审阅改动后合并。</p><button id="firstOpen" class="primary">选择项目目录</button></section>
+<section id="project" hidden><div class="heading"><div><h1 id="projectTitle"></h1><p id="projectPath" class="mono"></p></div></div>
+<form id="createForm"><input id="taskTitle" maxlength="180" required placeholder="新任务名称" aria-label="新任务名称"><button class="primary">创建任务</button></form>
+<div class="columns"><section><h2>任务</h2><nav id="tasks" aria-label="任务"></nav></section>
+<section id="desk"><p id="pickTask">选择任务以查看工作树。</p>
+<div id="details" hidden><div class="task-header"><h3 id="detailTitle"></h3><span id="state"></span></div>
+<div class="detail-meta"><span id="target"></span><button id="folder" class="link">打开工作树 ↗</button></div>
+<label for="prompt">任务指令</label><textarea id="prompt" maxlength="64000" rows="3" placeholder="描述希望 Codex 在这个工作树里完成的修改…"></textarea>
+<div class="actions"><button id="run" class="primary">运行 Codex</button><button id="stop" hidden>停止运行</button><button id="review">生成审阅版本</button></div>
+<div class="tabs"><button id="logTab" aria-pressed="true">运行日志</button><button id="diffTab" aria-pressed="false">代码差异</button></div>
+<pre id="output" tabindex="0"></pre><div class="decisions"><button id="merge" class="primary" disabled>合并审阅版本</button><button id="discard" class="link">放弃任务</button></div>
+</div></section></div></section></main><script src="ui.js"></script></body></html>
