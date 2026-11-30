@@ -4,6 +4,7 @@
   "private": true,
   "description": "Local Windows workspace for coding tasks in isolated Git worktrees",
   "author": "simpledavid",
+  "license": "Apache-2.0",
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
@@ -17,6 +18,10 @@
   "build": {
     "appId": "dev.simpledavid.tarscase.studio",
     "productName": "tarscase",
+    "extraResources": [
+      { "from": "LICENSE", "to": "legal/LICENSE" },
+      { "from": "NOTICE", "to": "legal/NOTICE" }
+    ],
     "files": [
       "src/**/*",
       "package.json"

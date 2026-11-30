@@ -23,3 +23,7 @@ npm start
 5. 「合并审阅版本」只在目标分支干净、仍处于任务起点且审阅版本仍有效时快进。目标分支已前进时，请使用 Git 手动整合。「放弃任务」会保留分支和工作树，可继续用 Git 取回内容。
 
 项目、任务和运行状态保存在本机 `%APPDATA%\tarscase-studio\studio.sqlite`。工作树位于同目录的 `trees`，Codex 输出位于 `logs`。程序不会自动推送到远端。
+
+## 许可证
+
+tarscase 原创代码采用 [Apache License 2.0](LICENSE)。版权声明见 [NOTICE](NOTICE)。Windows 安装包在 `resources/legal/` 中附带这两份文件。Electron 和其他第三方组件遵循各自的许可证。
