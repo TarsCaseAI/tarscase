@@ -101,6 +101,54 @@ function saveProfile(store, vault, id, input) {
   if (id === 'codex') store.setSetting('codex', file);
   return profile(store, id);
 }
+function initialEngine(store) {
+  const preferred = store.getSetting('engine.preferred');
+  if (kinds.includes(preferred)) return { preferred, firstRun: false };
+  const previous = store.db
+    .prepare(
+      'SELECT t.engine FROM tasks t JOIN runs r ON r.task=t.id WHERE r.state=? ORDER BY r.started DESC LIMIT 1',
+    )
+    .get('done');
+  if (previous && kinds.includes(previous.engine))
+    return { preferred: previous.engine, firstRun: false };
+  const configured = kinds.find((id) => {
+    const config = saved(store, id);
+    if (id === 'codex' && store.getSetting('codex.activeProfile')) return true;
+    return (
+      (config.file || config.key || config.model) && profile(store, id).ready
+    );
+  });
+  return { preferred: configured || 'codex', firstRun: !configured };
+}
+async function checkDefault(store, id, input) {
+  if (id !== 'claude' || input.key || (!input.clearKey && saved(store, id).key))
+    return;
+  const file = findProgram(id, String(input.file || '').trim());
+  if (!file) return;
+  if (
+    !path.isAbsolute(file) ||
+    (process.platform === 'win32' &&
+      path.extname(file).toLowerCase() !== '.exe')
+  )
+    throw Error('请选择本机 Claude Code 可执行文件。');
+  await new Promise((resolve, reject) => {
+    require('node:child_process').execFile(
+      file,
+      ['auth', 'status', '--json'],
+      {
+        windowsHide: true,
+        timeout: 12000,
+        maxBuffer: 65536,
+      },
+      (error, stdout) => {
+        try {
+          if (!error && JSON.parse(stdout).loggedIn === true) return resolve();
+        } catch {}
+        reject(Error('请先登录本机 Claude Code，或填写 Anthropic API Key。'));
+      },
+    );
+  });
+}
 function command(store, vault, id = 'codex', model, task) {
   const p = profile(store, id);
   if (!p.ready) throw Error('请先在执行机器上配置 ' + id + ' 的程序和凭据。');
@@ -281,6 +329,8 @@ module.exports = {
   engineId,
   profile,
   saveProfile,
+  initialEngine,
+  checkDefault,
   command,
   invocation,
   validatePermission,

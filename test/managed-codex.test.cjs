@@ -6,6 +6,40 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { runtime, modeFor } = require('../src/managed-codex.cjs');
 
+test('only a fresh account needs initial model setup and an explicit default wins over history', (t) => {
+  const { Workspace } = require('../src/workspace.cjs');
+  const { Runner } = require('../src/runner.cjs');
+  const { initialEngine } = require('../src/engines.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tarscase-first-engine-'));
+  const store = new Workspace(dir);
+  new Runner(store, () => {
+    throw Error('unexpected model invocation');
+  });
+  t.after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  assert.deepEqual(initialEngine(store), {
+    preferred: 'codex',
+    firstRun: true,
+  });
+  const task = store.createChat('prior task', 'claude');
+  store.db
+    .prepare(
+      "INSERT INTO runs(id,task,prompt,state,started) VALUES('previous',?,'hello','done',1)",
+    )
+    .run(task.id);
+  assert.deepEqual(initialEngine(store), {
+    preferred: 'claude',
+    firstRun: false,
+  });
+  store.setSetting('engine.preferred', 'deepseek');
+  assert.deepEqual(initialEngine(store), {
+    preferred: 'deepseek',
+    firstRun: false,
+  });
+});
+
 test(
   'Windows ships the pinned native Codex and a separately executable Lody ACP adapter',
   { skip: process.platform !== 'win32' },

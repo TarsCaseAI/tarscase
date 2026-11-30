@@ -20,6 +20,7 @@ const channels = [
   'remoteDispatch',
   'remoteReceipt',
   'engineProfiles',
+  'initialEngine',
   'codexConnection',
   'connectCodex',
   'cancelCodexConnection',

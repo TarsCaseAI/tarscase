@@ -4,6 +4,9 @@ for (const close of document.querySelectorAll('[data-close]'))
 const engineSettings = (() => {
   let profiles = [],
     preferred = 'codex';
+  let selected = 'codex',
+    onboarding = false,
+    firstRun = false;
   let loginTask = null,
     generation = 0,
     poll;
@@ -81,12 +84,24 @@ const engineSettings = (() => {
     modelPicker.select(profiles.find((p) => p.id === id));
   }
   async function loadModels() {
-    profiles = await api.engineProfiles();
+    const [available, initial] = await Promise.all([
+      api.engineProfiles(),
+      api.initialEngine(),
+    ]);
+    profiles = available;
+    preferred = initial.preferred;
+    firstRun = initial.firstRun;
+    if (!task) $('runEngine').value = preferred;
     modelLabel();
   }
   function fields() {
     stopPolling();
-    const p = profiles.find((p) => p.id === $('profileEngine').value);
+    const p = profiles.find((p) => p.id === selected);
+    for (const button of $('profileEngine').querySelectorAll('[data-engine]'))
+      button.setAttribute(
+        'aria-pressed',
+        String(button.dataset.engine === selected),
+      );
     $('codexConnect').hidden = !p.managed;
     $('engineFileField').hidden = $('browseEngine').hidden = !!p.managed;
     $('connectLocal').hidden = !!loginTask;
@@ -116,14 +131,31 @@ const engineSettings = (() => {
     }[p.id];
     $('engineStatus').textContent = '';
   }
-  async function open(id, taskId = null) {
+  async function open(id, taskId = null, first = false) {
+    onboarding = first;
+    $('firstEngineHint').hidden = !first;
+    $('engineSettingsTitle').textContent = first
+      ? '选择并配置模型'
+      : '本机引擎配置';
+    $('saveEngine').textContent = first ? '保存并进入工作区' : '保存引擎';
+    $('dismissEngine').textContent = first ? '稍后配置' : '关闭';
     loginTask = taskId;
     profiles = await api.engineProfiles();
-    $('profileEngine').value = id;
+    selected = id;
     fields();
     $('engineSettings').showModal();
   }
-  $('profileEngine').onchange = fields;
+  $('profileEngine').onclick = (event) => {
+    const button = event.target.closest('[data-engine]');
+    if (
+      button &&
+      !$('saveEngine').disabled &&
+      button.dataset.engine !== selected
+    ) {
+      selected = button.dataset.engine;
+      fields();
+    }
+  };
   $('runEngine').onchange = () => {
     preferred = $('runEngine').value;
     modelLabel();
@@ -141,16 +173,18 @@ const engineSettings = (() => {
     e.preventDefault();
     $('saveEngine').disabled = true;
     try {
-      const id = $('profileEngine').value;
+      const id = selected;
       const p = await api.saveEngine(id, {
         file: $('engineFile').value,
         model: $('engineModel').value,
         key: $('engineKey').value.trim(),
         clearKey: $('clearEngineKey').checked,
+        makeDefault: onboarding || (!task && !loginTask),
       });
+      if (id !== selected || !$('engineSettings').open) return;
       profiles = profiles.map((item) => (item.id === id ? p : item));
       fields();
-      if (!task) {
+      if (p.ready && !task) {
         preferred = id;
         $('runEngine').value = id;
       }
@@ -159,6 +193,10 @@ const engineSettings = (() => {
       $('engineStatus').textContent = p.ready
         ? '已保存，可使用此引擎。'
         : '已保存，请补全程序或 API Key。';
+      if (onboarding && p.ready) {
+        firstRun = false;
+        $('engineSettings').close();
+      }
     } catch (err) {
       $('engineStatus').textContent = errorText(err);
     } finally {
@@ -174,6 +212,7 @@ const engineSettings = (() => {
     open,
     modelLabel,
     loadModels,
+    openFirstRun: () => (firstRun ? open(preferred, null, true) : undefined),
     preferred: () => preferred,
     ready: async (id, taskId) => {
       const profile = (await api.engineProfiles()).find((p) => p.id === id);

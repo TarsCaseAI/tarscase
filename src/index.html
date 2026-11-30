@@ -642,15 +642,14 @@
       <form id="engineForm">
         <div class="account-heading">
           <h3 id="engineSettingsTitle">本机引擎配置</h3>
-          <button type="button" data-close>关闭</button>
+          <button type="button" id="dismissEngine" data-close>关闭</button>
         </div>
-        <label
-          >引擎<select id="profileEngine">
-            <option value="codex">Codex</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="claude">Claude</option>
-          </select></label
-        >
+        <p id="firstEngineHint" hidden>选择新对话使用的引擎。模型名称留空即可使用引擎默认值。</p>
+        <div id="profileEngine" role="group" aria-label="引擎">
+          <button type="button" data-engine="codex">Codex</button>
+          <button type="button" data-engine="claude">Claude</button>
+          <button type="button" data-engine="deepseek">DeepSeek</button>
+        </div>
         <section id="codexConnect" hidden>
           <p id="codexConnectionStatus" role="status"></p>
           <div class="codex-actions">

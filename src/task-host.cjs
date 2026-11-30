@@ -384,6 +384,7 @@ else {
     bind('engineProfiles', ({ store }) =>
       engines.kinds.map((id) => engines.profile(store, id)),
     );
+    bind('initialEngine', ({ store }) => engines.initialEngine(store));
     bind('codexConnection', ({ store }, taskId) =>
       codexLogin.status(store, taskId),
     );
@@ -409,8 +410,18 @@ else {
         cwd,
       );
     });
-    bind('saveEngine', ({ store }, id, input) => {
+    bind('saveEngine', async ({ store }, id, input) => {
+      if (input.makeDefault) await engines.checkDefault(store, id, input);
+      if (
+        input.makeDefault &&
+        id === 'codex' &&
+        engines.profile(store, id).managed &&
+        !(await codexLogin.status(store)).method
+      )
+        throw Error('请先连接 ChatGPT、使用 API Key，或选择本机已有登录。');
       const p = engines.saveProfile(store, vault, id, input);
+      if (input.makeDefault && p.ready)
+        store.setSetting('engine.preferred', id);
       machines?.sync().catch(() => {});
       return p;
     });

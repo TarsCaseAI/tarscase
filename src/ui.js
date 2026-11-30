@@ -771,6 +771,7 @@ window.addEventListener(
         showError(error);
       }
       await listTasks(previous?.id, previous?.project);
+      await engineSettings.openFirstRun();
       if (document.activeElement === document.body) $('prompt').focus();
     }),
   { once: true },

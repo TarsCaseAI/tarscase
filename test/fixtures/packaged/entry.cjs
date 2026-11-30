@@ -111,6 +111,17 @@ app.on('browser-window-created', (_, win) =>
       await wait('account', () => js("!$('continueAccount').hidden"));
       await js("$('continueAccount').click()");
       await wait('workspace', () => js("!busy && !$('workspaceMain').hidden"));
+      if (
+        await js(
+          "!!document.querySelector('#firstEngineHint') && $('engineSettings').open",
+        )
+      ) {
+        const names = await js(
+          "Array.from($('profileEngine').querySelectorAll('button'), b => b.textContent)",
+        );
+        assert.deepEqual(names, ['Codex', 'Claude', 'DeepSeek']);
+        await js("$('dismissEngine').click()");
+      }
       await js("$('manageMachines').click()");
       await wait('settings', () => js("$('machineSettings').open"));
       if (role === 'A' && fs.existsSync(file('closed'))) {

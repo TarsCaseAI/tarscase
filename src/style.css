@@ -1192,6 +1192,17 @@ select option {
   display: grid;
   gap: 8px;
 }
+#profileEngine {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+#profileEngine button[aria-pressed='true'] {
+  background: var(--panel);
+  color: var(--text);
+  border-color: currentColor;
+  font-weight: 600;
+}
 #codexConnect p {
   margin: 0;
 }
