@@ -56,6 +56,7 @@ function desktopLink(channel, invoke, notice = () => {}) {
     'timeline',
     'history',
     'engineProfiles',
+    'modelPreview',
     'accountStatus',
     'remoteReceipt',
     'remoteTurns',

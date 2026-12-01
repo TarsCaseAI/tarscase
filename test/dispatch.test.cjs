@@ -21,9 +21,11 @@ test('engine settings and credentials stay in the account on the executing machi
     fs.rmSync(root, { recursive: true, force: true });
   });
   const vault = { seal: () => 'sealed-test-value', open: () => 'test-api-key' };
+  assert.ok(engines.kinds.includes('kimi'));
   for (const id of engines.kinds) {
+    const bundled = id === 'deepseek' || id === 'kimi';
     const p = engines.saveProfile(a, vault, id, {
-      file: process.execPath,
+      file: bundled ? '' : process.execPath,
       model: 'test-model',
       key: id === 'codex' ? '' : 'test-api-key',
     });
@@ -31,6 +33,14 @@ test('engine settings and credentials stay in the account on the executing machi
     assert.ok(!JSON.stringify(p).includes('test-api-key'));
     const cmd = engines.command(a, vault, id);
     assert.equal(cmd.model, 'test-model');
+    assert.ok(!a.getSetting('engine.' + id).includes('test-api-key'));
+    assert.equal(engines.profile(b, id).hasKey, false);
+    if (bundled) {
+      assert.equal(p.bundled, true);
+      assert.equal(cmd.native, id);
+      assert.ok(!cmd.file.toLowerCase().includes('claude'));
+      continue;
+    }
     const launch = engines.invocation(
       cmd,
       { engine: id, project: 'project' },
@@ -41,19 +51,16 @@ test('engine settings and credentials stay in the account on the executing machi
     assert.ok(launch.args.includes('test-model'));
     assert.equal(launch.input, 'one');
     assert.ok(!launch.args.includes('test-api-key'));
-    if (id === 'deepseek')
-      assert.equal(
-        cmd.env.ANTHROPIC_BASE_URL,
-        'https://api.deepseek.com/anthropic',
-      );
-    assert.ok(!a.getSetting('engine.' + id).includes('test-api-key'));
-    assert.equal(engines.profile(b, id).hasKey, false);
   }
   engines.saveProfile(a, vault, 'deepseek', {
     file: process.execPath,
     clearKey: true,
   });
   assert.equal(engines.profile(a, 'deepseek').ready, false);
+  engines.saveProfile(a, vault, 'kimi', { account: 'moonshot' });
+  assert.equal(engines.profile(a, 'kimi').ready, false);
+  engines.saveProfile(a, vault, 'kimi', { account: 'moonshot', key: 'test-api-key' });
+  assert.equal(engines.command(a, vault, 'kimi').baseUrl, 'https://api.moonshot.cn/v1');
 });
 
 test('another device of the same account starts and continues a task on its owner using the chosen engine exactly once', async (t) => {
@@ -75,7 +82,14 @@ test('another device of the same account starts and continues a task on its owne
   const fake = path.join(root, 'cli.cjs');
   fs.writeFileSync(
     fake,
-    `let input=require('fs').readFileSync(0,'utf8');console.log(JSON.stringify({type:'result',session_id:'ab71b708-9001-4b00-9e23-94847b563e62',result:process.argv.includes('--resume')?'continued '+input:'first '+input}));`,
+    `require('node:readline').createInterface({ input: process.stdin }).once('line', line => {
+      const prompt = JSON.parse(line).message.content[0].text;
+      console.log(JSON.stringify({
+        type: 'result',
+        session_id: 'ab71b708-9001-4b00-9e23-94847b563e62',
+        result: (process.argv.includes('--resume') ? 'continued ' : 'first ') + prompt,
+      }));
+    });`,
   );
   function machine(name, user, accept = false) {
     const store = new Workspace(path.join(root, name));

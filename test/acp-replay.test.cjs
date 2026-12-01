@@ -9,6 +9,49 @@ const { Workspace } = require('../src/workspace.cjs');
 const { Runner } = require('../src/runner.cjs');
 const captures = require('./fixtures/acp-captures.json');
 
+test('reopened turns keep each command next to the reply that preceded it', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarscase-turn-order-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new Workspace(root);
+  let taskId;
+  try {
+    const runner = new Runner(store);
+    taskId = store.createChat('Order', 'codex').id;
+    store.db.prepare("INSERT INTO runs(id,task,prompt,state,started) VALUES('r',?,'test','running',0)").run(taskId);
+    const write = runner.messageWriter('r');
+    const tool = (id, status = 'in_progress') =>
+      runner.recordTool('r', { toolCallId: id, kind: 'execute', status });
+    write('reply', '');
+    tool('initial');
+    write('reply', '先');
+    write('reply', '读🌟');
+    tool('a');
+    tool('b');
+    write('reply', '再');
+    tool('a', 'completed');
+    write('reply', '验证');
+    tool('c');
+    write('last-note', '检查结束', 'commentary');
+    write('final', '完成', 'final_answer');
+    store.db.prepare("UPDATE runs SET state='done' WHERE id='r'").run();
+  } finally {
+    store.close();
+  }
+  const reopened = new Workspace(root);
+  try {
+    const [turn] = new Runner(reopened).timeline(taskId);
+    assert.equal(turn.reply, '先读🌟\n\n再验证\n\n检查结束\n\n完成');
+    assert.equal(turn.reply.slice(turn.finalReplyStart), '完成');
+    assert.deepEqual(turn.tools.map(({ item, replyOffset }) => [item, replyOffset]), [
+      ['initial', 0], ['a', '先读🌟'.length], ['b', '先读🌟'.length],
+      ['c', '先读🌟\n\n再验证'.length],
+    ]);
+    assert.equal(turn.tools[1].status, 'completed');
+  } finally {
+    reopened.close();
+  }
+});
+
 for (const engine of ['claude', 'codex'])
   test(
     engine +

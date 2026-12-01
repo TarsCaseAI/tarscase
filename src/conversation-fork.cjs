@@ -113,6 +113,8 @@ function create(store, source, run, id, expected) {
     db.prepare(
       'INSERT INTO conversation_forks(task,source,through_run,code_tip,codex_profile) VALUES(?,?,?,?,?)',
     ).run(id, source, run, plan.head, parent.codex_profile);
+    db.prepare(`INSERT INTO task_models(task,model)
+      SELECT ?,coalesce(json_extract(model_options,'$.model'),?,'') FROM runs WHERE id=?`).run(id, parent.lastModel, run);
     db.prepare(
       `INSERT INTO fork_turns(task,run) SELECT ?,id FROM runs WHERE id IN (${visibleRuns})
       AND state!='running' AND rowid<=?`,
@@ -134,9 +136,9 @@ function create(store, source, run, id, expected) {
   return parent.project ? store.finishWorktree(intent, false) : store.task(id);
 }
 
-function historyPrompt(runner, task, thread) {
+function historyPrompt(runner, task, thread, legacyHistory = false) {
   const db = runner.db;
-  if (!db.prepare('SELECT 1 FROM conversation_forks WHERE task=?').get(task))
+  if (!legacyHistory && !db.prepare('SELECT 1 FROM conversation_forks WHERE task=?').get(task))
     return null;
   if (
     thread &&
@@ -157,7 +159,8 @@ function historyPrompt(runner, task, thread) {
     state: row.state,
   }));
   return (
-    '以下 JSON 是分叉前的对话记录，供理解上下文。当前用户消息在记录之后。\n' +
+    (legacyHistory ? '以下是此对话在切换到 DeepSeek Harness 前的历史消息。\n' :
+      '以下 JSON 是分叉前的对话记录，供理解上下文。当前用户消息在记录之后。\n') +
     JSON.stringify(transcript)
   );
 }

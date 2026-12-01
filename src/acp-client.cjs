@@ -18,6 +18,7 @@ async function initialize(agent) {
 }
 
 async function modelCatalog(command, cwd) {
+  if (command.native) return require('./model-catalog.cjs').modelCatalog(command, cwd);
   if (command.managed) {
     const io = managedCodex.transport(command, cwd);
     const connection = client({ name: 'tarscase-models' }).connect(io.stream);
@@ -100,8 +101,11 @@ class AcpTurn {
         if (
           update.sessionUpdate === 'agent_message_chunk' &&
           update.content.type === 'text'
-        )
-          onText(update.messageId || 'reply', update.content.text);
+        ) {
+          const phase = update._meta?.lody?.messagePhase;
+          const group = phase === 'commentary' || phase === 'final_answer' ? phase : 'reply';
+          onText(update.messageId || group, update.content.text, phase);
+        }
       })
       .connect(this.external?.stream || adapter);
   }
@@ -188,7 +192,8 @@ class AcpTurn {
       )
         throw Error('引擎不支持图片。');
       const params = { cwd: task.folder, mcpServers: [] };
-      if (this.external && options?.model) {
+      const native = this.external?.native;
+      if (this.external && !native && options?.model) {
         params._meta = {
           lody: {
             sessionConfig: {
@@ -215,10 +220,14 @@ class AcpTurn {
         this.sessionId = session.sessionId;
         this.external?.onThread(this.sessionId);
       }
-      if (permission || this.external)
+      if (this.external && !options?.model)
+        this.external.onModel?.(session.configOptions?.find(option => option.id === 'model')?.currentValue);
+      if ((permission || this.external) && native !== 'deepseek')
         await agent.request('session/set_mode', {
           sessionId: this.sessionId,
-          modeId: this.external
+          modeId: native === 'kimi'
+            ? ({ ask: 'default', auto: 'yolo', full: 'auto' }[permission] || 'default')
+            : this.external
             ? managedCodex.modeFor(task, permission)
             : permission,
         });
@@ -232,6 +241,8 @@ class AcpTurn {
           if (!value) continue;
           const entry = config.find((o) => o.id === id);
           let selected = value;
+          if (id === 'model' && native === 'kimi') continue; // KIMI_MODEL_NAME binds the model for this process.
+          if (id === 'model' && native === 'deepseek') selected = JSON.stringify(['deepseek-official', value]);
           if (id === 'fast-mode') {
             const fast = value === 'fast' || value === 'priority';
             if (!entry && !fast) continue;
@@ -262,6 +273,10 @@ class AcpTurn {
         ...(!this.external &&
           options && { _meta: { tarscase: { modelOptions: options } } }),
       });
+      if (native && caps?.sessionCapabilities?.close && !this.cancelled) {
+        // Wait for native conversation writes before terminating this turn's process.
+        await agent.request('session/close', { sessionId: this.sessionId }, { signal: AbortSignal.timeout(10000) });
+      }
       return result.stopReason;
     } catch (error) {
       if (this.cancelled) return 'cancelled';

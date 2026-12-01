@@ -18,6 +18,7 @@
     inconclusive: '依据不足',
   };
   const testLabels = { passed: '通过', failed: '失败', not_run: '未运行' };
+  const busyPhases = ['implementing', 'preparing', 'reviewing'];
   let state = null;
 
   function render(next) {
@@ -84,16 +85,10 @@
     locked(current) {
       if (!current) return false;
       if (task?.id !== current.owner) return current.phase !== 'stopped';
-      return ['implementing', 'preparing', 'reviewing'].includes(
-        current.phase,
-      );
+      return busyPhases.includes(current.phase);
     },
     active(current) {
-      return (
-        !!current &&
-        ['implementing', 'preparing', 'reviewing'].includes(current.phase) &&
-        !current.issue
-      );
+      return !!current && busyPhases.includes(current.phase) && !current.issue;
     },
     render,
   };

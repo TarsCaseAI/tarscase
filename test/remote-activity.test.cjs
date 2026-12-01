@@ -34,8 +34,9 @@ test('same-account machines observe a live tool and deliver one decision to its 
       const m=JSON.parse(line);
       if(m.type==='user'){
         const input={file_path:'demo.txt',content:'test content'};
-        send({type:'assistant',message:{content:[{type:'text',text:'Preparing edit'}]}});
-        send({type:'assistant',message:{content:[{type:'tool_use',id:'edit',name:'Write',input}]}});
+        send({type:'assistant',message:{content:[
+          {type:'text',text:'Preparing edit'}, {type:'tool_use',id:'edit',name:'Write',input}
+        ]}});
         send({type:'control_request',request_id:'q',request:{subtype:'can_use_tool',tool_use_id:'edit',tool_name:'Write',input}});
       }else{
         const decision=m.response.response.behavior;
@@ -94,12 +95,11 @@ test('same-account machines observe a live tool and deliver one decision to its 
   const approval = b.runner.output(task.id).approval;
   assert.ok(approval);
   await b.sync();
-  assert.equal((await a.activity(b.id, task.id)).live, null);
-  b.store.setSetting('machine.live', 'yes');
-  await b.sync();
   const snapshot = await a.activity(b.id, task.id);
+  assert.ok(snapshot.live, 'a connected device shares running turns by default');
   assert.equal(snapshot.live.run, run);
   assert.equal(snapshot.live.reply, 'Preparing edit');
+  assert.equal(b.runner.timeline(task.id)[0].tools[0].replyOffset, 'Preparing edit'.length);
   const ticket = snapshot.live.approval.id;
   assert.ok(ticket);
   assert.match(snapshot.live.approval.detail, /test content/);
@@ -147,20 +147,10 @@ test('same-account machines observe a live tool and deliver one decision to its 
   const second = b.runner.submit(task.id, 'again', [], randomUUID(), 'ask');
   for (let i = 0; i < 200 && !b.runner.output(task.id).approval; i++)
     await delay(15);
+  b.store.setSetting('machine.live', 'no'); // Preference saved by older clients.
   await b.sync();
   const pending = (await a.activity(b.id, task.id)).live.approval.id;
-  await a.decide(b.id, task.id, second, pending, true);
-  b.store.setSetting('machine.live', 'no');
-  await b.sync();
-  assert.equal(
-    (await a.activity(b.id, task.id, pending)).receipt.state,
-    'expired',
-  );
-  b.store.setSetting('machine.live', 'yes');
-  await b.sync();
-  const next = (await a.activity(b.id, task.id)).live.approval.id;
-  assert.notEqual(next, pending);
-  await a.decide(b.id, task.id, second, next, false);
+  await a.decide(b.id, task.id, second, pending, false);
   await b.sync();
   for (let i = 0; i < 200 && b.runner.sessions.size; i++) await delay(15);
   assert.equal(b.runner.output(task.id).run.reply, 'Preparing edit\n\ndeny');

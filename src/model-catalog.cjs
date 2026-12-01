@@ -163,21 +163,21 @@ function claudeCatalog(command, cwd) {
 async function modelCatalog(command, cwd) {
   if (command.engine === 'codex') return codexCatalog(command, cwd);
   if (command.engine === 'claude') return claudeCatalog(command, cwd);
-  const response = await fetch('https://api.deepseek.com/models', {
-    headers: { Authorization: 'Bearer ' + command.env.ANTHROPIC_AUTH_TOKEN },
+  const response = await fetch(command.baseUrl + '/models', {
+    headers: { Authorization: 'Bearer ' + command.key },
     redirect: 'error',
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok)
-    throw Error('无法读取 DeepSeek 模型列表（' + response.status + '）。');
+    throw Error('无法读取' + (command.engine === 'kimi' ? ' Kimi ' : ' DeepSeek ') + '模型列表（' + response.status + '）。');
   const { data } = await response.json();
   const models = data.map((m) => ({
     id: m.id,
     name: m.name || m.id,
-    efforts: (m.effort?.supported_levels || []).filter((x) =>
+    efforts: (command.engine === 'deepseek' ? m.effort?.supported_levels || [] : []).filter((x) =>
       ['low', 'medium', 'high', 'xhigh', 'max'].includes(x),
     ),
-    defaultEffort: m.effort?.default_level,
+    defaultEffort: command.engine === 'deepseek' ? m.effort?.default_level : null,
   }));
   return { models, model: command.model };
 }

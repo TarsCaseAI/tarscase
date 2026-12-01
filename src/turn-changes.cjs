@@ -124,4 +124,13 @@ async function finishChanges(start) {
   }
   return { files, note: incomplete ? partial : null };
 }
-module.exports = { startChanges, finishChanges };
+function lineCounts(patch) {
+  const hunk = patch.indexOf('\n@@ ');
+  if (hunk < 0) return { added: 0, removed: 0 };
+  const body = patch.slice(hunk);
+  return {
+    added: body.match(/^\+/gm)?.length || 0,
+    removed: body.match(/^-/gm)?.length || 0,
+  };
+}
+module.exports = { startChanges, finishChanges, lineCounts };

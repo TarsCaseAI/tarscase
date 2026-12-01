@@ -45,15 +45,23 @@ const remoteActivity = (() => {
       status = '远程决定已过期，请在执行机器上核对。';
     $('remoteActivity').hidden = !live && !status;
     $('remoteActivityTitle').textContent = live
-      ? '远端任务运行中'
+      ? '工作中'
       : '远端运行进展';
     content('remoteActivityPrompt', live?.prompt);
     content('remoteActivityReply', live?.reply);
     const list = $('remoteActivityTools');
-    list.hidden = !live?.tools.length;
+    const group = $('remoteToolGroup');
+    group.hidden = !live?.tools.length;
+    const run = live?.run || '';
+    if (group.dataset.run !== run) {
+      group.open = false;
+      group.dataset.run = run;
+    }
     const version = JSON.stringify(live?.tools || []);
     if (list.dataset.version !== version) {
       list.dataset.version = version;
+      const tools = live?.tools || [];
+      group.querySelector('summary').textContent = tools.length === 8 ? '最近 8 次调用' : toolCallSummary(tools);
       list.replaceChildren(
         ...(live?.tools || []).map((tool) => {
           const li = document.createElement('li');

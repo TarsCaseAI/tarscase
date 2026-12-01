@@ -230,7 +230,7 @@ class MachineClient {
   localCatalog() {
     const projects = this.store
       .projects()
-      .map((p) => ({ id: p.id, name: path.basename(p.folder), tasks: [] }));
+      .map((p) => ({ id: p.id, name: p.name || path.basename(p.folder), tasks: [] }));
     const groups = new Map(projects.map((p) => [p.id, p.tasks]));
     const chats = [];
     groups.set(null, chats);
@@ -282,13 +282,10 @@ class MachineClient {
       };
     });
   }
-  get sharing() {
-    return !!this.runner && this.store.getSetting('machine.live') === 'yes';
-  }
   liveTurns() {
     const previous = this.approvalTickets;
     this.approvalTickets = new Map();
-    if (!this.sharing) return null;
+    if (!this.runner) return null;
     if (!this.runner.sessions.size) return [];
     const db = this.store.db;
     const turn = db.prepare(
@@ -315,7 +312,6 @@ class MachineClient {
               detail: '操作详情超出远程预览上限。',
             };
           else {
-            // Revoking sharing invalidates the ticket even if the local engine keeps waiting.
             const old = previous.get(id);
             const ticket =
               old?.local === approval.id
@@ -350,8 +346,8 @@ class MachineClient {
       return;
     const ticket = this.approvalTickets.get(d.run);
     const current =
-      this.sharing &&
-      ticket?.id === d.id &&
+      ticket &&
+      ticket.id === d.id &&
       typeof d.allow === 'boolean' &&
       this.runner.sessions.get(d.run)?.approval?.id === ticket.local;
     const ack = {
@@ -431,6 +427,7 @@ class MachineClient {
       turns = this.batch(this.destination);
       const data = {
         name: this.name,
+        rename: this.store.getSetting('machine.pendingName') === this.name,
         confirmWaiting: this.capabilities.includes('delivery-grants')
           ? this.store.db
               .prepare(
@@ -465,6 +462,14 @@ class MachineClient {
       decisions = this.liveVersion === 1 ? result.decisions || [] : [];
       for (const d of decisions) this.receiveDecision(d);
       this.devices = result.devices;
+      const reported = this.devices.find(d => d.id === this.id)?.name;
+      if (data.rename && reported === data.name)
+        this.store.db.prepare("DELETE FROM settings WHERE name='machine.pendingName' AND value=?").run(reported);
+      if (reported && reported !== this.name && !this.store.getSetting('machine.pendingName')) {
+        this.store.setSetting('machine.name', reported);
+        this.name = reported;
+        this.revision++;
+      }
       this.outbox = result.outbox || [];
       this.sentCatalog = revision;
       this.error = '';
@@ -525,11 +530,7 @@ class MachineClient {
       .prepare('SELECT * FROM received_jobs WHERE destination=? AND id=?')
       .get(scope, job.id);
     if (receipt && receipt.digest !== digest) throw Error('远程请求编号冲突。');
-    const permission = receipt
-      ? receipt.permission
-      : this.sharing
-        ? 'ask'
-        : null;
+    const permission = receipt ? receipt.permission : 'ask';
     if (!receipt)
       this.store.db
         .prepare('INSERT INTO received_jobs VALUES(?,?,?,?)')
@@ -602,14 +603,8 @@ class MachineClient {
       hadLive = false;
     this.timer = setInterval(() => {
       if (Date.now() < this.retryAt) return;
-      const live = this.sharing && this.runner.sessions.size > 0;
-      if (
-        this.retryAt ||
-        live ||
-        hadLive ||
-        Date.now() - last >=
-          (this.store.getSetting('machine.accept') === 'yes' ? 5000 : 20000)
-      ) {
+      const live = this.runner?.sessions.size > 0;
+      if (this.retryAt || live || hadLive || Date.now() - last >= 5000) {
         last = Date.now();
         this.sync().catch(() => {});
       }
@@ -642,6 +637,8 @@ class MachineClient {
       revision: this.revision,
       devices: this.devices.map((d) => ({
         ...d,
+        name: this.capabilities.includes('device-rename') ? d.name :
+          this.store.getSetting('machine.alias.' + this.destination + '.' + d.id) || d.name,
         online: this.error ? null : d.online,
       })),
     };
@@ -657,6 +654,16 @@ class MachineClient {
       this.token = null;
       await this.sync();
       return this.request(route, method, data);
+    }
+  }
+  async renameDevice(id, name) {
+    if (!this.devices.some(d => d.id === id)) throw Error('找不到这台机器。');
+    if (this.capabilities.includes('device-rename')) {
+      await this.read('/v1/machines/' + encodeURIComponent(id), 'PATCH', { name });
+      const entry = this.devices.find(d => d.id === id);
+      if (entry) entry.name = name;
+    } else {
+      this.store.setSetting('machine.alias.' + this.destination + '.' + id, name);
     }
   }
   catalog(id) {

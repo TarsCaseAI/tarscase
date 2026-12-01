@@ -17,7 +17,7 @@ const {
 const { InteractiveRun } = require('./interactive-run.cjs');
 const { modelCatalog } = require('./model-catalog.cjs');
 const chatImages = require('./chat-images.cjs');
-const { codexTool, claudeTools } = require('./tool-events.cjs');
+const { codexTool, claudeTool } = require('./tool-events.cjs');
 
 const catalogMethod = '_tarscase/model_catalog';
 const modes = [
@@ -40,7 +40,7 @@ function readPrompt(blocks, engine) {
   return { text: text.join('\n'), images };
 }
 
-function turnEvents(client, sessionId, saveThread, control) {
+function turnEvents(client, sessionId, saveThread, control, onModel) {
   const seen = new Set();
   const lastProgress = new Map();
   let lastAssistantText;
@@ -52,16 +52,21 @@ function turnEvents(client, sessionId, saveThread, control) {
     );
     updates.catch(() => control.abort());
   }
-  function sendText(id, text) {
+  function sendText(id, text, phase) {
     if (typeof text !== 'string' || !text || seen.has(id)) return;
     seen.add(id);
     notify({
       sessionUpdate: 'agent_message_chunk',
       messageId: id,
       content: { type: 'text', text },
+      ...(phase && { _meta: { lody: { messagePhase: phase } } }),
     });
   }
   function record(event) {
+    if (event?.type === 'thread.started' || (event?.type === 'system' && event.subtype === 'init'))
+      onModel?.(event.model);
+    else if (event?.type === 'assistant' && !event.parent_tool_use_id)
+      onModel?.(event.message?.model);
     if (
       event?.type === 'tool.progress' &&
       event.id &&
@@ -81,29 +86,48 @@ function turnEvents(client, sessionId, saveThread, control) {
     }
     if (event?.type?.startsWith('item.'))
       notify(codexTool(event.item, event.type.slice(5)));
-    if (event) for (const update of claudeTools(event)) notify(update);
+    if (event?.type === 'tool_progress' && event.tool_use_id)
+      notify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: event.tool_use_id,
+        status: 'in_progress',
+        ...(Number.isFinite(event.elapsed_time_seconds) && {
+          rawOutput: '已运行 ' + Math.floor(event.elapsed_time_seconds) + ' 秒',
+        }),
+      });
     if (
-      event?.type === 'assistant' &&
-      !event.parent_tool_use_id &&
+      ['user', 'assistant'].includes(event?.type) &&
       Array.isArray(event.message?.content)
     ) {
-      const text = event.message.content
-        .filter(
-          (block) => block.type === 'text' && typeof block.text === 'string',
-        )
-        .map((block) => block.text)
-        .join('\n\n');
-      if (text) {
-        sendText(event.uuid || randomUUID(), text);
-        lastAssistantText = text;
+      const isReply = event.type === 'assistant' && !event.parent_tool_use_id;
+      const messageId = event.uuid || randomUUID();
+      const sections = [];
+      let pendingText = [];
+      const flush = () => {
+        if (!pendingText.length) return;
+        const text = pendingText.join('\n\n');
+        sendText(messageId + ':' + sections.length, text);
+        sections.push(text);
+        pendingText = [];
+      };
+      for (const block of event.message.content) {
+        if (isReply && block.type === 'text' && typeof block.text === 'string' && block.text)
+          pendingText.push(block.text);
+        const tool = claudeTool(block);
+        if (tool) {
+          flush();
+          notify(tool);
+        }
       }
+      flush();
+      if (sections.length) lastAssistantText = sections.join('\n\n');
     }
     if (event?.type === 'thread.started') saveThread(event.thread_id);
     if (
       event?.type === 'item.completed' &&
       event.item?.type === 'agent_message'
     )
-      sendText(event.item.id || randomUUID(), event.item.text);
+      sendText(event.item.id || randomUUID(), event.item.text, event.item.phase);
     if (event?.type === 'result') {
       if (event.is_error || (event.subtype && event.subtype !== 'success'))
         throw Error('引擎运行失败，请查看本机运行日志。');
@@ -242,6 +266,7 @@ function createEngineAgent({
   fd,
   onSpawn,
   onThread,
+  onModel,
 }) {
   let opened = false,
     active,
@@ -288,7 +313,7 @@ function createEngineAgent({
         permission,
         selection,
       );
-      const events = turnEvents(client, task.id, saveThread, control);
+      const events = turnEvents(client, task.id, saveThread, control, onModel);
       try {
         const stopReason = await runNative({
           command,

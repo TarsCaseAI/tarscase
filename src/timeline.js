@@ -1,3 +1,10 @@
+function toolCallSummary(tools) {
+  if (!tools.length) return '';
+  const commands = tools.filter((tool) => tool.kind === 'execute' || tool.kind === 'bash').length;
+  const other = tools.length - commands;
+  return '调用了 ' + [commands && commands + ' 个命令', other && other + ' 次工具'].filter(Boolean).join('、');
+}
+
 const timelineView = (() => {
   let source = null;
   function node(tag, text = '', css = '') {
@@ -50,14 +57,30 @@ const timelineView = (() => {
     denied: '已拒绝',
     cancelled: '批准已取消',
   };
-  function updateTools(row, tools, running) {
-    if (!tools?.length) return;
+  function workedFor(started, ended) {
+    if (!Number.isFinite(started) || !Number.isFinite(ended) || ended < started) return '';
+    const seconds = Math.floor((ended - started) / 1000);
+    const minutes = Math.floor(seconds / 60);
+    return '工作了' + (minutes ? minutes + '分' : '') + seconds % 60 + '秒';
+  }
+  function showElapsed(element, start, end) {
+    const duration = workedFor(start, end);
+    const text = duration ? '（' + duration + '）' : '';
+    if (element.textContent !== text) element.textContent = text;
+  }
+  function tick() {
+    for (const element of $('conversationTurns').querySelectorAll('[data-live-start]'))
+      showElapsed(element, Number(element.dataset.liveStart), Date.now());
+  }
+  function updateTools(row, tools, timing) {
+    const { started, ended, state } = timing || {};
+    if (state === 'running') row.elapsed.dataset.liveStart = started;
+    else delete row.elapsed.dataset.liveStart;
+    showElapsed(row.elapsed, started, state === 'running' ? Date.now() : ended);
     const signature = JSON.stringify(tools);
     if (row.toolSignature === signature) return;
-    if (!row.toolSignature) row.tools.open = running;
     row.toolSignature = signature;
-    row.tools.hidden = false;
-    row.tools.firstChild.textContent = '工具调用 · ' + tools.length;
+    row.element.firstChild.replaceChildren(toolCallSummary(tools), row.elapsed);
     const list = node('ol');
     for (const tool of tools) {
       const item = node('li');
@@ -75,9 +98,67 @@ const timelineView = (() => {
       );
       list.append(item);
     }
-    if (row.tools.lastElementChild.tagName === 'OL')
-      row.tools.lastElementChild.replaceWith(list);
-    else row.tools.append(list);
+    if (row.element.lastElementChild.tagName === 'OL')
+      row.element.lastElementChild.replaceWith(list);
+    else row.element.append(list);
+  }
+  function updateContent(row, turn) {
+    const text = turn.reply || '';
+    const split = turn.finalReplyStart;
+    const fold = turn.state === 'done' && Number.isInteger(split) &&
+      !!text.slice(split).trim() && (split > 0 || !!turn.tools?.length);
+    if (fold && row.toggle.hidden) {
+      const open = !!row.content.querySelector('details[open]');
+      row.toggle.setAttribute('aria-expanded', String(open));
+      row.content.hidden = !open;
+    }
+    if (!fold) row.content.hidden = false;
+    row.toggle.hidden = !fold;
+    row.status.hidden = fold;
+    row.final.hidden = !fold;
+    if (fold) {
+      const answer = text.slice(split);
+      if (row.finalText !== answer) conversationMarkdown.render(row.final, answer);
+      row.finalText = answer;
+    }
+    const reply = fold ? text.slice(0, split) : text;
+    const sections = [];
+    let offset = 0;
+    let lastGroup;
+    for (const tool of turn.tools || []) {
+      const end = Math.min(tool.replyOffset ?? reply.length, reply.length);
+      if (end > offset) {
+        sections.push({ text: reply.slice(offset, end) });
+        offset = end;
+      }
+      if (!sections.at(-1)?.tools) {
+        lastGroup = { tools: [] };
+        sections.push(lastGroup);
+      }
+      lastGroup.tools.push(tool);
+    }
+    if (offset < reply.length) sections.push({ text: reply.slice(offset) });
+    if (!sections.length && !fold)
+      sections.push({ text: turn.state === 'running' ? '正在等待回复…' : '此轮没有已保存的文本回复。' });
+
+    for (const [index, section] of sections.entries()) {
+      const isTools = !!section.tools;
+      let view = row.sections[index];
+      if (!view || view.isTools !== isTools) {
+        const element = isTools ? node('details', '', 'turn-tools') : node('div', '', 'reply markdown-body');
+        if (isTools) element.append(node('summary'));
+        if (view) view.element.replaceWith(element);
+        else row.content.append(element);
+        view = { element, isTools, elapsed: isTools && node('span') };
+        row.sections[index] = view;
+      }
+      if (isTools) updateTools(view, section.tools, !fold && section === lastGroup && turn);
+      else if (view.text !== section.text) {
+        conversationMarkdown.render(view.element, section.text);
+        view.text = section.text;
+      }
+    }
+    while (row.sections.length > sections.length) row.sections.pop().element.remove();
   }
   function updateChanges(s, row, turn) {
     if (turn.state === 'running' || !s.local || row.changesReady) return;
@@ -85,16 +166,25 @@ const timelineView = (() => {
     const files = turn.changes || [];
     if (!files.length && !turn.changeNote) return;
     row.changes.hidden = false;
-    row.changes.firstChild.textContent = files.length
-      ? '本轮改动 · ' + files.length + ' 个文件'
-      : '本轮改动';
-    row.changes.append(
-      node('small', '比较本轮开始和结束时的工作树，包含期间的手动修改。'),
-    );
+    const summary = row.changes.firstChild;
+    summary.textContent = files.length ? files.length + ' 个文件有改动' : '本轮改动';
+    summary.title = '比较本轮开始和结束时的工作树';
+    summary.hidden = files.length === 1 && !turn.changeNote;
+    row.changes.open = true;
+    const totals = { added: 0, removed: 0 };
     if (turn.changeNote) row.changes.append(node('p', turn.changeNote));
     for (const file of files) {
       const entry = node('details', '', 'turn-file');
-      entry.append(node('summary', file.path));
+      const fileRow = node('summary');
+      fileRow.title = file.path;
+      const split = file.path.lastIndexOf('/');
+      const name = node('span', file.path.slice(split + 1), 'change-name');
+      fileRow.append(name);
+      if (split >= 0) fileRow.append(node('small', file.path.slice(0, split), 'change-dir'));
+      totals.added += file.added;
+      totals.removed += file.removed;
+      showLineCounts(fileRow, file);
+      entry.append(fileRow);
       const preview = node('pre', '读取中…');
       entry.append(preview);
       let loaded = false;
@@ -129,41 +219,67 @@ const timelineView = (() => {
       };
       row.changes.append(entry);
     }
+    if (files.length && !summary.hidden) showLineCounts(summary, totals);
+  }
+  function showLineCounts(parent, { added, removed }) {
+    if (!Number.isFinite(added) || !Number.isFinite(removed) || !(added || removed)) return;
+    const counts = node('span', '', 'line-counts');
+    counts.append(node('span', '+' + added, 'patch-add'), node('span', '−' + removed, 'patch-del'));
+    counts.title = '新增 ' + added + ' 行，删除 ' + removed + ' 行';
+    parent.append(counts);
   }
   function insert(s, turn, fragment) {
     const article = node('article', '', 'conversation-turn');
-    const stamp = new Date(turn.started).toLocaleString('zh-CN');
-    const heading = node('h4', '你');
-    heading.append(node('time', stamp));
-    const answer = node('div', '', 'reply markdown-body'),
+    const date = new Date(turn.started);
+    const userRow = node('div', '', 'user-row');
+    const stack = node('div', '', 'user-stack');
+    const time = node('time', date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
+    time.title = date.toLocaleString('zh-CN');
+    const avatar = node('account-avatar', '', 'turn-avatar');
+    avatar.setAttribute('role', 'img');
+    avatar.setAttribute('aria-label', '你');
+    stack.append(time);
+    userRow.append(stack, avatar);
+    article.append(userRow);
+    const content = node('div', '', 'turn-content'),
       status = node('small');
-    const author = node(
-      'h4',
-      { codex: 'Codex', claude: 'Claude', deepseek: 'DeepSeek' }[turn.engine] ||
-        'Codex',
-    );
-    author.append(status);
-    article.append(heading, node('p', turn.prompt, 'question'));
+    const final = node('div', '', 'reply markdown-body final-reply');
+    final.hidden = true;
+    const toggle = node('button', '', 'work-toggle');
+    toggle.type = 'button';
+    toggle.hidden = true;
+    content.id = 'turn-work-' + turn.seq;
+    toggle.setAttribute('aria-controls', content.id);
+    toggle.onclick = () => {
+      content.hidden = !content.hidden;
+      toggle.setAttribute('aria-expanded', String(!content.hidden));
+    };
+    const author = node('h4');
+    author.title = engineNames[turn.engine] || 'Codex';
+    author.append(status, toggle);
     if (s.local && turn.imageCount) {
       const strip = node('div', '', 'image-strip');
-      article.append(strip);
+      stack.append(strip);
       chatImages.history(strip, s.local, turn.id, s.urls).catch((e) => {
         if (strip.isConnected) strip.textContent = errorText(e);
       });
     }
-    const tools = disclosure('turn-tools'),
-      changes = disclosure('turn-changes');
-    article.append(author, tools, answer, changes);
+    if (turn.prompt) stack.append(node('p', turn.prompt, 'question'));
+    const changes = disclosure('turn-changes');
+    article.append(author, content, final, changes);
     let fork;
     if (s.local) {
-      fork = node('button', '从这轮分叉', 'text-button');
+      fork = node('button', '', 'text-button turn-fork');
+      fork.title = '从这轮分叉';
+      fork.setAttribute('aria-label', fork.title);
+      fork.append($('branchChip').querySelector('svg').cloneNode(true));
       fork.onclick = () => openFork(s.local, turn.id);
       article.append(fork);
     }
     if (turn.truncated)
       article.append(node('small', '此回复仅显示已同步的前 131072 个字符。'));
     fragment.append(article);
-    const row = { status, answer, tools, changes, fork };
+    const row = { status, toggle, content, final, sections: [], changes, fork };
     s.rows.set(turn.seq, row);
     return row;
   }
@@ -196,26 +312,20 @@ const timelineView = (() => {
     const fragment = document.createDocumentFragment();
     for (const turn of items.slice().reverse()) {
       const row = s.rows.get(turn.seq) || insert(s, turn, fragment);
-      const reply =
-        turn.reply ||
-        (turn.state === 'running'
-          ? '正在等待回复…'
-          : '此轮没有已保存的文本回复。');
-      if (row.text !== reply) {
-        if (turn.reply) conversationMarkdown.render(row.answer, reply);
-        else row.answer.textContent = reply;
-        row.text = reply;
-      }
+      updateContent(row, turn);
       if (row.fork) row.fork.hidden = turn.state !== 'done';
-      row.status.textContent =
-        (turn.inherited ? '继承 · ' : '') + (labels[turn.state] || turn.state);
+      let status = turn.state === 'running' ? '工作中' : labels[turn.state] || turn.state;
+      if (turn.state === 'done')
+        status = workedFor(turn.started, turn.ended) || status;
+      const label = (turn.inherited ? '继承 · ' : '') + status;
+      row.status.textContent = row.status.hidden ? '' : label;
+      row.toggle.textContent = row.toggle.hidden ? '' : label;
       if (
         turn.state === 'interrupted' &&
         turn.detail &&
         turn.detail !== 'cancelled'
       )
         row.status.textContent += ' · ' + turn.detail;
-      updateTools(row, turn.tools, turn.state === 'running');
       updateChanges(s, row, turn);
       s.oldest = Math.min(s.oldest, turn.seq);
       s.newest = Math.max(s.newest, turn.seq);
@@ -264,5 +374,5 @@ const timelineView = (() => {
     refresh(
       $('olderTurns').textContent === '重试' ? !!source?.retryOlder : true,
     );
-  return { select, refresh };
+  return { select, refresh, tick };
 })();

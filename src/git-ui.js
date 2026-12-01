@@ -1,6 +1,6 @@
 const gitSidebar = (() => {
   const drafts = new Map();
-  let visible = window.innerWidth >= 1000;
+  let visible = true;
   let scope = null,
     key = '',
     label = '',
@@ -480,13 +480,10 @@ const gitSidebar = (() => {
       $('gitMessage').value = drafts.get(key) || '';
       $('gitContent').hidden = true;
     }
-    $('gitHint').textContent = scope
-      ? '正在读取 Git 状态…'
-      : '选择项目即可查看 Git 状态。';
+    $('gitHint').textContent = scope ? '正在读取 Git 状态…' : '未选择本机项目';
     $('gitHint').hidden = !!view;
     $('refreshGit').disabled = !scope;
-    $('toggleGit').hidden = !scope;
-    $('gitPanel').hidden = !visible || !scope;
+    $('gitPanel').hidden = !visible;
     $('toggleGit').setAttribute('aria-expanded', String(visible));
     refresh();
   }

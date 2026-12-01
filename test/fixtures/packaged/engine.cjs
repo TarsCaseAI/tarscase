@@ -5,7 +5,9 @@ function reply() {
   if (process.env.QA_ROLE === 'A')
     fs.appendFileSync(file('local-effects'), '1');
   else fs.appendFileSync(file('effects'), 'once');
-  console.log(JSON.stringify({ type: 'result', result: 'QA task completed' }));
+  const option = flag => process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] : null;
+  const session = option('--resume') || require('node:crypto').randomUUID();
+  console.log(JSON.stringify({ type: 'result', session_id: session, result: 'QA task completed · ' + option('--model') }));
 }
 if (process.argv.includes('--permission-prompt-tool')) {
   require('node:readline')

@@ -27,9 +27,15 @@ const drafts = new Map();
 let projects = [];
 let chats = [];
 let draftKey = 'new:chat';
-const expandedProjects = new Set();
+const collapsedProjects = new Set();
 const basename = (folder) => folder.split(/[\\/]/).pop() || folder;
 let archivedOnly = false;
+const projectName = project => project.name || basename(project.folder);
+function showMachineName(name) {
+  $('machineName').textContent = name;
+  $('composerMachine').textContent = name;
+  $('composerDevice').title = name + ' · 管理机器';
+}
 function errorText(e) {
   return String(e.message || e).replace(
     /^Error invoking remote method '[^']+': Error: /,
@@ -60,10 +66,29 @@ function navButton(text, onClick) {
   button.onclick = () => action(onClick);
   return button;
 }
+function projectFolderButton(name, expanded, onClick) {
+  const button = navButton('', onClick);
+  button.className = 'folder-toggle';
+  button.setAttribute('aria-expanded', String(expanded));
+  button.setAttribute('aria-label', (expanded ? '折叠 ' : '展开 ') + name);
+  const icon = $('openProject').querySelector('svg').cloneNode(true);
+  icon.querySelector('use').setAttribute('href', expanded ? '#ci-folder-open' : '#ci-folder');
+  const label = document.createElement('span');
+  label.textContent = name;
+  button.append(icon, label);
+  return button;
+}
 function taskButton(t) {
-  const button = navButton(t.title, () => listTasks(t.id, t.project));
+  const button = navButton(t.title, async () => {
+    if (t.unread) await api.setTaskFlag(t.id, 'unread', false);
+    await listTasks(t.id, t.project);
+  });
   button.className = 'nav-task';
-  button.title = t.title + ' · ' + labels[t.state];
+  if (t.pinned) button.classList.add('pinned');
+  if (t.unread) button.classList.add('unread');
+  button.title = [t.title, labels[t.state], t.pinned && '已置顶', t.unread && '未读'].filter(Boolean).join(' · ');
+  button.setAttribute('aria-label', button.title);
+  sidebarMenu.attach(button, () => sidebarMenu.conversation(t));
   if (t.id === task?.id) button.setAttribute('aria-current', 'page');
   return button;
 }
@@ -84,9 +109,8 @@ function taskButtons(scope, rows, query) {
 function renderSidebar() {
   const query = $('sidebarSearch').value.trim().toLowerCase();
   const groups = [];
-  const recent = [];
   for (const p of projects) {
-    const name = basename(p.folder);
+    const name = projectName(p);
     const matches = name.toLowerCase().includes(query)
       ? p.tasks
       : p.tasks.filter((t) => t.title.toLowerCase().includes(query));
@@ -95,25 +119,34 @@ function renderSidebar() {
       !matches.length
     )
       continue;
-    recent.push(...matches);
     const group = document.createElement('section');
     const row = document.createElement('div');
     row.className = 'project-row';
-    const expanded = !!query || expandedProjects.has(p.id);
-    const toggle = navButton('', () => {
-      if (expandedProjects.has(p.id)) expandedProjects.delete(p.id);
-      else expandedProjects.add(p.id);
+    const expanded = !!query || !collapsedProjects.has(p.id);
+    const toggle = projectFolderButton(name, expanded, () => {
+      if (collapsedProjects.has(p.id)) collapsedProjects.delete(p.id);
+      else collapsedProjects.add(p.id);
       renderSidebar();
     });
-    toggle.className = 'folder-toggle';
-    const icon = $('openProject').querySelector('svg').cloneNode(true);
-    icon.querySelector('use').setAttribute('href', expanded ? '#ci-folder-open' : '#ci-folder');
-    toggle.append(icon);
-    toggle.setAttribute('aria-label', (expanded ? '折叠 ' : '展开 ') + name);
-    toggle.setAttribute('aria-expanded', String(expanded));
-    const label = navButton(name, () => listTasks(null, p.id));
-    label.title = p.folder;
-    row.append(toggle, label);
+    toggle.title = p.folder;
+    const compose = navButton('', async () => {
+      archivedOnly = false;
+      collapsedProjects.delete(p.id);
+      await listTasks(null, p.id);
+      $('prompt').focus();
+    });
+    compose.className = 'project-compose icon-button';
+    compose.title = '在 ' + name + ' 新建任务';
+    compose.setAttribute('aria-label', compose.title);
+    compose.append($('newTask').querySelector('svg').cloneNode(true));
+    const more = document.createElement('button');
+    more.textContent = '⋯';
+    more.className = 'project-compose icon-button';
+    more.setAttribute('aria-label', name + ' 项目菜单');
+    const menu = () => sidebarMenu.project(p);
+    sidebarMenu.attach(row, menu);
+    more.onclick = () => sidebarMenu.open(more, menu());
+    row.append(toggle, more, compose);
     group.append(row);
     if (expanded) group.append(...taskButtons(p.id, matches, query));
     groups.push(group);
@@ -123,23 +156,6 @@ function renderSidebar() {
   $('chatTasks').replaceChildren(...taskButtons('chats', matches, query));
   $('chatSection').hidden = !matches.length;
   machineBrowser.filter(query, archivedOnly);
-  recent.sort((a, b) => b.created - a.created);
-  $('recentTasks').replaceChildren(
-    ...recent.slice(0, 5).map((t) => {
-      const button = taskButton(t);
-      const title = document.createElement('span');
-      title.textContent = t.title;
-      const date = document.createElement('time');
-      date.dateTime = new Date(t.created).toISOString();
-      date.textContent = new Date(t.created).toLocaleDateString('zh-CN', {
-        month: 'numeric',
-        day: 'numeric',
-      });
-      button.replaceChildren(title, date);
-      return button;
-    }),
-  );
-  $('recentSection').hidden = !recent.length || !!query;
   $('navigationHint').hidden = !!groups.length || !!matches.length;
   $('navigationHint').textContent = query
     ? '未找到匹配的项目或对话'
@@ -150,35 +166,6 @@ function renderSidebar() {
   if (!task && !remoteView && !archivedOnly)
     $('newTask').setAttribute('aria-current', 'page');
   else $('newTask').removeAttribute('aria-current');
-}
-function activitySummary() {
-  const tasks = [...chats, ...projects.flatMap((p) => p.tasks)];
-  const today = new Date();
-  const buckets = new Map();
-  for (let offset = 6; offset >= 0; offset--) {
-    const day = new Date(today);
-    day.setDate(day.getDate() - offset);
-    buckets.set(day.toDateString(), 0);
-  }
-  for (const t of tasks) {
-    const day = new Date(t.created).toDateString();
-    if (buckets.has(day)) buckets.set(day, buckets.get(day) + 1);
-  }
-  const counts = [...buckets.values()];
-  $('homeCounts').textContent =
-    projects.length +
-    ' 个项目 · ' +
-    tasks.length +
-    (archivedOnly ? ' 个已归档对话' : ' 个对话');
-  $('activityDays').replaceChildren(
-    ...counts.map((count) => {
-      const dot = document.createElement('i');
-      if (count) dot.className = 'active';
-      return dot;
-    }),
-  );
-  $('weekTotal').textContent =
-    counts.reduce((total, n) => total + n, 0) + ' 个新对话';
 }
 
 function controls() {
@@ -196,7 +183,7 @@ function controls() {
     pairLocked ||
     (!$('prompt').value.trim() && !chatImages.count());
   $('composerAdd').disabled = busy || !!closed;
-  $('runEngine').disabled = busy || !!task || $('pairEnabled').checked;
+  $('runEngine').disabled = busy || !!closed || task?.lastModel != null || $('pairEnabled').checked;
   $('modelSwitch').disabled = busy || !!closed;
   $('composerPermissions').disabled = busy || !!closed;
   $('voiceInput').disabled = busy || !!closed;
@@ -222,12 +209,15 @@ function controls() {
   $('merge').disabled =
     locked || !reviewedHere || reviewedHere !== task.reviewed ||
     (pairState?.phase === 'approved' && reviewedHere !== pairState.reviews.at(-1)?.tip);
-  $('state').textContent =
-    (running ? runInfo?.activity || labels.running : labels[task.state]) || '';
-  $('state').hidden = task.project === null && !running;
+  const state = (running ? runInfo?.activity || labels.running : labels[task.state]) || '';
+  $('detailTitle').title = [task.title, state].filter(Boolean).join(' · ');
+  $('detailTitle').classList.toggle('running', running);
+  $('state').textContent = state;
+  $('state').hidden = !state || state === labels.running || state === labels.open;
 }
 
 function display() {
+  $('backToChat').hidden = tab === 'chat' || !!remoteView;
   $('chatTab').setAttribute('aria-pressed', String(tab === 'chat'));
   $('logTab').setAttribute('aria-pressed', String(tab === 'log'));
   $('diffTab').setAttribute('aria-pressed', String(tab === 'diff'));
@@ -282,7 +272,7 @@ async function refreshOutput() {
   pairPanel.render(pairState);
   outputCursor = data.cursor;
   queuedInputs = data.pending || [];
-  modelPicker.restore(data.modelOptions);
+  modelPicker.restore(data.modelOptions, data.lastModel);
   showApproval(id, data.latestId, data.approval);
   pendingView.render(id, queuedInputs, data.running, data.queueError);
   runInfo = data.run;
@@ -332,7 +322,7 @@ async function listTurns(more = false) {
   if (next) $('turns').append(new Option('加载更早的轮次…', 'more'));
   if (selectedRun) $('turns').value = selectedRun;
 }
-async function listTasks(wanted = null, projectId = project?.id) {
+async function listTasks(wanted = null, projectId = project?.id, submission = null) {
   remoteView = null;
   $('remoteActivity').hidden = true;
   document.querySelector('.composer-dock').hidden = false;
@@ -344,26 +334,28 @@ async function listTasks(wanted = null, projectId = project?.id) {
   $('worktreeRecovery').hidden = !navigation.recoveryNotice;
   projects = navigation.projects;
   chats = navigation.chats;
-  $('machineName').textContent = navigation.machineName;
-  $('composerMachine').textContent = navigation.machineName;
-  $('composerDevice').title = navigation.machineName + ' · 管理机器';
+  showMachineName(navigation.machineName);
   project = projects.find((p) => p.id === projectId);
   const next = (project?.tasks ?? chats).find((t) => t.id === wanted);
   const key = next?.id ?? 'new:' + (project?.id || 'chat');
   if (key !== draftKey) {
     $('pairEnabled').checked = false;
-    drafts.set(draftKey, {
-      text: $('prompt').value,
-      permission: permissionMode(),
-    });
+    if (submission?.creation && !$('prompt').value) drafts.delete(draftKey);
+    else
+      drafts.set(draftKey, {
+        text: $('prompt').value,
+        permission: permissionMode(),
+        agent: task && task.lastModel == null ? $('runEngine').value : undefined,
+      });
     draftKey = key;
     const draft = drafts.get(key);
     $('prompt').value = draft?.text || '';
-    showPermissionMode(draft?.permission || 'ask');
+    showPermissionMode(draft?.permission ?? submission?.permission);
     $('approvalBox').hidden = true;
     chatImages.select(key);
   }
-  if (project) expandedProjects.add(project.id);
+  if (project && (next?.id !== task?.id || wanted == null))
+    collapsedProjects.delete(project.id);
   if (next?.id !== task?.id) {
     pairState = null;
     pairPanel.render(null);
@@ -387,8 +379,13 @@ async function listTasks(wanted = null, projectId = project?.id) {
     tab = 'chat';
   }
   task = next;
+  document.querySelector('.task-header').hidden = !task;
+  $('pairBadge').hidden = !$('pairEnabled').checked;
+  $('headerNewTask').hidden = false;
   $('remoteContinue').hidden = true;
-  $('runEngine').value = task?.engine || ($('pairEnabled').checked ? 'codex' : engineSettings.preferred());
+  $('runEngine').value = task
+    ? (task.lastModel == null && drafts.get(key)?.agent) || task.engine
+    : $('pairEnabled').checked ? 'codex' : engineSettings.preferred();
   engineSettings.modelLabel();
   timelineView.select(
     task
@@ -414,7 +411,7 @@ async function listTasks(wanted = null, projectId = project?.id) {
     task
       ? '任务工作树 · ' + task.title
       : project
-        ? '项目 · ' + basename(project.folder)
+        ? '项目 · ' + projectName(project)
         : '',
   );
   $('empty').hidden = !!task;
@@ -430,14 +427,13 @@ async function listTasks(wanted = null, projectId = project?.id) {
     ? '合并目标分支 · ' + task.target
     : '选择任务起点分支';
   $('projectChoice').replaceChildren(
-    ...projects.map((p) => new Option(basename(p.folder), p.id)),
+    ...projects.map((p) => new Option(projectName(p), p.id)),
   );
   if (project) {
     $('projectChoice').value = project.id;
     $('projectChip').title = project.folder;
   }
   renderSidebar();
-  activitySummary();
   if (!task) {
     if (project) await loadBranches();
     return;
@@ -464,6 +460,9 @@ async function showRemote(device, group, remoteTask) {
   $('newTask').removeAttribute('aria-current');
   $('empty').hidden = true;
   $('details').hidden = false;
+  document.querySelector('.task-header').hidden = false;
+  $('headerNewTask').hidden = true;
+  $('backToChat').hidden = true;
   document.querySelector('.composer-dock').hidden = true;
   for (const id of [
     'rename',
@@ -478,6 +477,8 @@ async function showRemote(device, group, remoteTask) {
   $('taskActions').hidden = true;
   pairPanel.render(null);
   $('detailTitle').textContent = remoteTask.title;
+  $('detailTitle').title = remoteTask.title;
+  $('detailTitle').classList.remove('running');
   machineBrowser.remoteControls(device);
   $('chat').hidden = false;
   timelineView.select({
@@ -501,6 +502,7 @@ async function loadBranches() {
   );
   $('baseBranch').dataset.project = project.id;
   if (names.includes(previous)) $('baseBranch').value = previous;
+  else if (names.includes(project.defaultBranch)) $('baseBranch').value = project.defaultBranch;
   else if (names.includes(current)) $('baseBranch').value = current;
 }
 async function openProject() {
@@ -522,6 +524,9 @@ $('taskScope').onclick = () =>
     archivedOnly = !archivedOnly;
     await listTasks();
   });
+$('machineMenu').addEventListener('click', (event) => {
+  if (event.target.closest('button')) $('machineMenu').hidePopover();
+});
 $('newTask').onclick = () =>
   action(async () => {
     archivedOnly = false;
@@ -529,6 +534,22 @@ $('newTask').onclick = () =>
     await listTasks(null, null);
     $('prompt').focus();
   });
+$('headerNewTask').onclick = () => action(async () => {
+  archivedOnly = false;
+  await listTasks(null, project?.id ?? null);
+  $('prompt').focus();
+});
+$('taskMenu').addEventListener('click', (event) => {
+  if (event.target.closest('button')) $('taskMenu').hidePopover();
+});
+$('backToChat').onclick = () => $('chatTab').click();
+$('pairEnabled').onchange = () => {
+  const enabled = $('pairEnabled').checked;
+  $('pairBadge').hidden = !enabled;
+  $('runEngine').value = enabled ? 'codex' : engineSettings.preferred();
+  engineSettings.modelLabel();
+  controls();
+};
 for (const id of ['openProject', 'firstOpen'])
   $(id).onclick = () => action(openProject);
 $('composerActions').addEventListener(
@@ -542,13 +563,16 @@ function permissionMode() {
   return $('permissionInfo').querySelector('input:checked').value;
 }
 function showPermissionMode(mode) {
-  const input = $('permissionInfo').querySelector(`input[value="${mode}"]`);
+  const input = $('permissionInfo').querySelector(
+    mode ? `input[value="${mode}"]` : 'input[checked]',
+  );
   input.checked = true;
   const trigger = $('composerPermissions');
-  trigger.dataset.mode = mode;
+  trigger.dataset.mode = input.value;
   trigger.title = '运行权限 · ' + input.parentElement.textContent.trim();
   trigger.setAttribute('aria-label', trigger.title);
 }
+showPermissionMode();
 function closePermissionMenu() {
   $('permissionInfo').hidePopover();
   $('composerPermissions').focus();
@@ -608,25 +632,7 @@ function collapseRail(collapse) {
 $('collapseRail').onclick = () => collapseRail(true);
 $('expandRail').onclick = () => collapseRail(false);
 
-$('rename').onclick = () => {
-  $('newTitle').value = task.title;
-  $('renameDialog').showModal();
-  $('newTitle').select();
-};
-$('cancelRename').onclick = () => $('renameDialog').close();
-$('renameForm').onsubmit = (event) => {
-  event.preventDefault();
-  action(async () => {
-    const title = $('newTitle').value.trim();
-    if (!title) {
-      $('newTitle').focus();
-      return;
-    }
-    await api.renameTask(task.id, title);
-    $('renameDialog').close();
-    await listTasks(task.id);
-  });
-};
+$('rename').onclick = () => sidebarMenu.renameTask(task);
 $('releaseTree').onclick = () =>
   action(async () => {
     if (confirm('回收此归档任务的干净工作树？恢复任务时将从保留的分支重建。')) {
@@ -641,8 +647,8 @@ $('archive').onclick = () =>
     if (!archived) archivedOnly = false;
     await listTasks(archived ? null : task.id);
   });
-let composerOwner, composerDatabase;
-async function composerRecord(method, value) {
+let composerOwner, composerDatabase, composerKey;
+async function composerRecord(method, value, key = composerKey) {
   composerDatabase ||= await new Promise((resolve, reject) => {
     const open = indexedDB.open('tarscase-composer', 1);
     open.onupgradeneeded = () => open.result.createObjectStore('sending');
@@ -652,31 +658,35 @@ async function composerRecord(method, value) {
   return new Promise((resolve, reject) => {
     const tx = composerDatabase.transaction(
       'sending',
-      method === 'get' ? 'readonly' : 'readwrite',
+      method.startsWith('get') ? 'readonly' : 'readwrite',
     );
     const store = tx.objectStore('sending');
     const op =
       method === 'put'
-        ? store.put(value, composerOwner)
-        : store[method](composerOwner);
+        ? store.put(value, key)
+        : method === 'getAllKeys' ? store.getAllKeys() : store[method](key);
     tx.oncomplete = () => resolve(op.result);
     tx.onabort = () => reject(tx.error || Error('无法保存发送记录。'));
   });
 }
-async function finishComposer(request, hold) {
+async function finishComposer(request, hold, key = composerKey) {
   const result = await api.submitComposer(composerOwner, request, hold);
-  await composerRecord('delete');
+  await composerRecord('delete', undefined, key);
+  if (result.agentFixed) {
+    if (task?.id === request.task) await listTasks(task.id, task.project);
+    throw Error('该对话已固定 Agent，请核对模型后重新发送。');
+  }
   return result;
 }
 async function sendMessage() {
   const typed = $('prompt').value.trim();
   const message = typed || (chatImages.count() ? '请看图。' : '');
   if (!message || remoteView) return;
-  const engine = task?.engine || $('runEngine').value;
+  const engine = $('runEngine').value;
+  const engineTaskId = task?.engine === engine ? task.id : null;
   const permission = permissionMode();
-  const modelOptions = modelPicker.snapshot();
-  if (!(await engineSettings.ready(engine, task?.id))) {
-    await engineSettings.open(engine, task?.id);
+  if (!(await engineSettings.ready(engine, engineTaskId))) {
+    await engineSettings.open(engine, engineTaskId);
     return;
   }
   const paired = !task && !!project && $('pairEnabled').checked;
@@ -687,6 +697,7 @@ async function sendMessage() {
   if (engine === 'deepseek' && chatImages.count())
     throw Error('DeepSeek 当前支持文本消息，请先移除图片。');
   const saved = await composerRecord('get');
+  const modelOptions = await modelPicker.forSend(saved);
   const id = saved?.id || crypto.randomUUID();
   const request = {
     id,
@@ -695,6 +706,7 @@ async function sendMessage() {
     images: await chatImages.bytes(),
     permission,
     options: modelOptions,
+    ...(task && (saved ? saved.firstAgent : task.lastModel == null) && { firstAgent: engine }),
     creation: task
       ? null
       : {
@@ -721,12 +733,14 @@ async function sendMessage() {
       throw Error(
         '原发送编号绑定了不同的内容。原消息已找回，可以单独发送当前草稿。',
       );
+    modelPicker.submitted(saved);
     chatImages.clear();
     $('prompt').value = '';
-    await listTasks(result.id, result.project);
+    await listTasks(result.id, result.project, saved);
     return;
   }
   await finishComposer(request, false);
+  modelPicker.submitted(request);
   const target = request.task;
   archivedOnly = false;
   selectedRun = null;
@@ -735,7 +749,7 @@ async function sendMessage() {
   reviewedHere = null;
   diff = '';
   tab = 'chat';
-  await listTasks(target, project?.id);
+  await listTasks(target, project?.id, request);
   $('prompt').focus();
 }
 $('prompt').oninput = controls;
@@ -799,16 +813,28 @@ window.addEventListener(
       await engineSettings.loadModels();
       const { account } = await api.accountStatus();
       composerOwner = account.provider + ':' + account.id;
+      const view = await api.windowConversation?.();
+      composerKey = view?.slot ? [composerOwner, view.epoch, view.slot] : composerOwner;
+      if (view && !view.slot) {
+        for (const key of await composerRecord('getAllKeys'))
+          if (Array.isArray(key) && key[0] === composerOwner && key[1] !== view.epoch) {
+            const pending = await composerRecord('get', undefined, key);
+            if (pending) await finishComposer(pending, true, key).catch(showError);
+          }
+      }
       const saved = await composerRecord('get');
       let previous;
       try {
         previous = saved
           ? await finishComposer(saved, true)
-          : await api.reconnectTask();
+          : !view?.target && await api.reconnectTask();
       } catch (error) {
         showError(error);
       }
-      await listTasks(previous?.id, previous?.project);
+      if (view?.target) {
+        try { await sidebarMenu.follow(view.target); }
+        catch (error) { await listTasks(); showError(error); }
+      } else await listTasks(previous?.id, previous?.project, previous ? saved : null);
       await engineSettings.openFirstRun();
       if (document.activeElement === document.body) $('prompt').focus();
     }),
@@ -817,6 +843,7 @@ window.addEventListener(
 let polling = false;
 setInterval(async () => {
   if (!task || (!running && !queuedInputs.length && !pairPanel.active(pairState)) || busy || polling) return;
+  if (running && tab === 'chat') timelineView.tick();
   polling = true;
   try {
     await refreshOutput();

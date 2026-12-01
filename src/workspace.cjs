@@ -13,6 +13,8 @@ const { engineId } = require('./engines.cjs');
 const taskColumns = `id TEXT PRIMARY KEY, project TEXT REFERENCES projects(id),
   title TEXT NOT NULL, folder TEXT NOT NULL, base TEXT, target TEXT,
   state TEXT NOT NULL, reviewed TEXT, created INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0`;
+const projectQuery = `SELECT p.*, prefs.name, prefs.default_branch AS defaultBranch, COALESCE(prefs.removed,0) AS removed
+  FROM projects p LEFT JOIN project_preferences prefs ON prefs.project=p.id`;
 
 function field(value, max) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max)
@@ -108,6 +110,7 @@ class Workspace {
       CREATE TABLE IF NOT EXISTS archived_trees(task TEXT PRIMARY KEY,tip TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS conversation_forks(task TEXT PRIMARY KEY,source TEXT NOT NULL,through_run TEXT NOT NULL,code_tip TEXT,codex_profile TEXT);
       CREATE TABLE IF NOT EXISTS fork_turns(task TEXT NOT NULL,run TEXT NOT NULL,PRIMARY KEY(task,run));
+      CREATE TABLE IF NOT EXISTS task_models(task TEXT PRIMARY KEY, model TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS paired_tasks(task TEXT PRIMARY KEY,requirement TEXT NOT NULL,phase TEXT NOT NULL,
         implementation TEXT NOT NULL,message TEXT NOT NULL,permission TEXT,options TEXT,review TEXT,issue TEXT);
       CREATE TABLE IF NOT EXISTS paired_reviews(id TEXT PRIMARY KEY,task TEXT NOT NULL,base TEXT NOT NULL,
@@ -116,7 +119,12 @@ class Workspace {
       CREATE TABLE IF NOT EXISTS catalog_clock(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
       INSERT OR IGNORE INTO catalog_clock VALUES(1,0);
       CREATE INDEX IF NOT EXISTS task_navigation ON tasks(archived,created DESC)`);
-    for (const table of ['tasks', 'projects'])
+    this.db.exec(`CREATE TABLE IF NOT EXISTS project_preferences(
+      project TEXT PRIMARY KEY REFERENCES projects(id), name TEXT, default_branch TEXT, removed INTEGER NOT NULL DEFAULT 0)`);
+    for (const flag of ['pinned', 'unread'])
+      if (!columns.some(c => c.name === flag))
+        this.db.exec(`ALTER TABLE tasks ADD COLUMN ${flag} INTEGER NOT NULL DEFAULT 0`);
+    for (const table of ['tasks', 'projects', 'project_preferences'])
       for (const event of ['INSERT', 'UPDATE', 'DELETE'])
         this.db.exec(
           `CREATE TRIGGER IF NOT EXISTS catalog_${table}_${event} AFTER ${event} ON ${table} BEGIN UPDATE catalog_clock SET revision=revision+1 WHERE id=1; END`,
@@ -135,7 +143,7 @@ class Workspace {
       .run(name, value);
   }
   projects() {
-    return this.db.prepare('SELECT * FROM projects ORDER BY rowid DESC').all();
+    return this.db.prepare(projectQuery + ' WHERE COALESCE(prefs.removed,0)=0 ORDER BY p.rowid DESC').all();
   }
   navigation(archived = false) {
     const projects = this.projects().map((project) => ({
@@ -145,16 +153,17 @@ class Workspace {
     const byId = new Map(projects.map((project) => [project.id, project]));
     const tasks = this.db
       .prepare(
-        `SELECT id, project, title, state, target, reviewed, archived, created, engine,
+        `SELECT id, project, title, state, target, reviewed, archived, created, engine, pinned, unread,
+        (SELECT model FROM task_models WHERE task=tasks.id) AS lastModel,
         EXISTS(SELECT 1 FROM git_intents WHERE task=tasks.id AND kind='integrate') AS integrating,
         (SELECT parent.title FROM conversation_forks f JOIN tasks parent ON parent.id=f.source WHERE f.task=tasks.id) AS forkSource
-      FROM tasks WHERE archived=? ORDER BY created DESC, rowid DESC`,
+      FROM tasks WHERE archived=? ORDER BY pinned DESC, created DESC, rowid DESC`,
       )
       .all(Number(archived));
     const chats = [];
     for (const task of tasks) {
       if (task.project === null) chats.push(task);
-      else byId.get(task.project).tasks.push(task);
+      else byId.get(task.project)?.tasks.push(task);
     }
     return {
       machineName: this.getSetting('machine.name') || os.hostname(),
@@ -196,12 +205,12 @@ class Workspace {
       .all(project, Number(archived));
   }
   project(id) {
-    const p = this.db.prepare('SELECT * FROM projects WHERE id=?').get(id);
+    const p = this.db.prepare(projectQuery + ' WHERE p.id=?').get(id);
     if (!p) throw new Error('项目不存在。');
     return p;
   }
   task(id) {
-    const t = this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
+    const t = this.db.prepare('SELECT *, (SELECT model FROM task_models WHERE task=tasks.id) AS lastModel FROM tasks WHERE id=?').get(id);
     if (!t) throw new Error('任务不存在。');
     return t;
   }
@@ -214,8 +223,43 @@ class Workspace {
     const project = this.db
       .prepare('SELECT * FROM projects WHERE folder=?')
       .get(root);
+    this.db.prepare('UPDATE project_preferences SET removed=0 WHERE project=? AND removed=1').run(project.id);
     this.recoverWorktrees(project.id);
-    return project;
+    return this.project(project.id);
+  }
+  updateProject(id, changes) {
+    const p = this.project(id);
+    const name = changes.name === undefined ? p.name : field(changes.name, 180);
+    const branch = changes.defaultBranch === undefined ? p.defaultBranch : changes.defaultBranch;
+    if (changes.defaultBranch && !this.branches(id).names.includes(branch))
+      throw Error('请选择现有的本地分支。');
+    this.db.prepare(`INSERT INTO project_preferences(project,name,default_branch) VALUES(?,?,?)
+      ON CONFLICT(project) DO UPDATE SET name=excluded.name,default_branch=excluded.default_branch`)
+      .run(id, name, branch || null);
+  }
+  removeProject(id) {
+    this.project(id);
+    this.db.prepare(`INSERT INTO project_preferences(project,removed) VALUES(?,1)
+      ON CONFLICT(project) DO UPDATE SET removed=1`).run(id);
+  }
+  archiveProject(id, ensureSettled) {
+    this.project(id);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const t of this.tasks(id)) {
+        ensureSettled(t.id);
+        this.setArchived(t.id, true);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  setTaskFlag(id, flag, value) {
+    if (!['pinned', 'unread'].includes(flag) || typeof value !== 'boolean') throw Error('无效的对话状态。');
+    this.task(id);
+    this.db.prepare(`UPDATE tasks SET ${flag}=? WHERE id=? AND ${flag}!=?`).run(Number(value), id, Number(value));
   }
   branches(projectId) {
     const { folder } = this.project(projectId);
@@ -261,7 +305,8 @@ class Workspace {
     }
     const target =
       branch == null
-        ? git(project.folder, 'branch', '--show-current')
+        ? (project.defaultBranch && this.branches(projectId).names.includes(project.defaultBranch)
+          ? project.defaultBranch : git(project.folder, 'branch', '--show-current'))
         : refName(branch);
     if (!target) throw new Error('请选择作为任务起点的本地分支。');
     const base = git(

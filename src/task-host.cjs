@@ -1,7 +1,8 @@
 const { app, dialog, shell, safeStorage, powerMonitor } = require('electron');
 const { spawn } = require('node:child_process');
 const { desktopLink } = require('./desktop-link.cjs');
-const { Workspace } = require('./workspace.cjs');
+const { Workspace, field } = require('./workspace.cjs');
+const { sessionLink, parseSessionLink, launchLink } = require('./session-link.cjs');
 const { Accounts } = require('./accounts.cjs');
 const {
   AccountSpaces,
@@ -33,8 +34,6 @@ function deviceSettings(store) {
   return {
     url: store.getSetting('machine.url') ?? defaultSyncUrl ?? '',
     name: store.getSetting('machine.name') || os.hostname(),
-    accept: store.getSetting('machine.accept') === 'yes',
-    live: store.getSetting('machine.live') === 'yes',
   };
 }
 function updateMachines(force = false) {
@@ -74,7 +73,7 @@ function updateMachines(force = false) {
       store,
       runner,
       engines: async (taskId) => {
-        if (!desktop || store.getSetting('machine.accept') !== 'yes') return [];
+        if (!desktop) return [];
         const profiles = engines.kinds
           .map((id) => engines.profile(store, id))
           .filter((p) => p.ready);
@@ -116,7 +115,7 @@ function quitWhenIdle() {
   idleTimer = setTimeout(async () => {
     if (desktop || activeCalls || spaces.running()) return;
     const client = machines;
-    if (client?.sharing) {
+    if (client) {
       // A previous upload may have captured the turn before it ended.
       await client.inFlight?.catch(() => {});
       if (desktop || activeCalls || spaces.running() || client !== machines)
@@ -126,11 +125,12 @@ function quitWhenIdle() {
     if (!desktop && !activeCalls && !spaces.running()) app.quit();
   }, 1200);
 }
-function startDesktop() {
+function startDesktop(target) {
   clearTimeout(idleTimer);
   const args = [
     ...(process.defaultApp ? [app.getAppPath()] : []),
     '--tarscase-desktop',
+    ...(target ? [target] : []),
   ];
   const child = spawn(process.execPath, args, {
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -163,12 +163,7 @@ function startDesktop() {
     accounts.cancel();
     codexLogin.cancelAll();
     spaces.detachDesktop();
-    if (machines?.sharing) {
-      machines.sync().catch(() => {});
-    } else {
-      machines?.disconnect();
-      machines = null;
-    }
+    machines?.sync().catch(() => {});
     quitWhenIdle();
   }
   connection.detach = detach;
@@ -180,15 +175,15 @@ function startDesktop() {
   });
   updateMachines(!machines);
 }
-async function openWindow() {
+async function openWindow(target) {
   const current = desktop;
   if (current && !current.closing && current.child.connected) {
-    if (!current.ready || (await current.link.call('focus').catch(() => false)))
+    if ((!target && !current.ready) || (await current.link.call('focus', target).catch(() => false)))
       return;
   }
   if (desktop && desktop !== current) return;
   current?.detach();
-  startDesktop();
+  startDesktop(target);
 }
 function chooseFile(options) {
   if (!desktop) throw Error('桌面窗口已关闭。');
@@ -231,8 +226,11 @@ const vault = {
 };
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => {
-    if (app.isReady() && hostStore) openWindow();
+  let initialLink = launchLink(process.argv);
+  app.on('second-instance', (_event, argv) => {
+    const target = launchLink(argv);
+    if (app.isReady() && hostStore) openWindow(target);
+    else if (target) initialLink = target;
   });
   app.whenReady().then(() => {
     powerMonitor.on('resume', () => machines?.wake().catch(() => {}));
@@ -280,6 +278,32 @@ else {
     bindAccount('cancelSignIn', () => accounts.cancel());
     bind('projects', ({ store }) => store.projects());
     bind('navigation', ({ store }, archived) => store.navigation(archived));
+    bind('updateProject', ({ store }, id, changes) => store.updateProject(id, changes));
+    bind('removeProject', ({ store }, id) => store.removeProject(id));
+    bind('archiveProject', ({ store, runner }, id) => store.archiveProject(id, task => runner.ensureSettled(task)));
+    bind('showProject', async ({ store }, id) => {
+      const error = await shell.openPath(store.project(id).folder);
+      if (error) throw Error(error);
+    });
+    bind('setTaskFlag', ({ store }, id, flag, value) => store.setTaskFlag(id, flag, value));
+    bind('conversationLink', ({ store }, id, device) => {
+      if (!device) store.task(id);
+      return sessionLink(id, device || machines?.id);
+    });
+    bind('locateConversation', async ({ store }, url) => {
+      const { task, device } = parseSessionLink(url);
+      if (!device || device === machines?.id || !machines) {
+        const row = store.task(task);
+        if (row.project && store.project(row.project).removed) throw Error('请先重新添加此会话所属项目。');
+        return { id: task, project: row.project, archived: !!row.archived, unread: !!row.unread };
+      }
+      const client = machines;
+      const groups = await client.catalog(device);
+      const group = groups.find(group => group.tasks.some(t => t.id === task));
+      if (!group) throw Error('这台机器上找不到该会话。');
+      return { device: client.state().devices.find(d => d.id === device) || { id: device }, group,
+        remoteTask: group.tasks.find(t => t.id === task) };
+    });
     bind('machineDirectory', async ({ store }, refresh) => {
       updateMachines();
       if (refresh === true && machines) await machines.wake().catch(() => {});
@@ -358,19 +382,29 @@ else {
         );
     });
     bind('deviceSettings', ({ store }) => deviceSettings(store));
+    bind('renameMachine', async ({ store }, id, value) => {
+      const name = field(value, 100);
+      if (id) {
+        if (!machines) throw Error('尚未连接设备目录。');
+        return machines.renameDevice(id, name);
+      }
+      store.setSetting('machine.pendingName', name);
+      store.setSetting('machine.name', name);
+      if (machines) {
+        machines.name = name;
+        machines.sync().catch(() => {});
+      }
+    });
     bind('saveDevice', async ({ store }, input) => {
       const url = input.url.trim() ? endpoint(input.url.trim()) : '';
       const name = input.name.trim();
-      if (!name || name.length > 100 || typeof input.accept !== 'boolean')
+      if (!name || name.length > 100)
         throw Error('请填写有效的设备名称。');
-      if (input.live !== undefined && typeof input.live !== 'boolean')
-        throw Error('无效的远程批准设置。');
       store.db.exec('BEGIN IMMEDIATE');
       try {
         store.setSetting('machine.url', url);
+        if (deviceSettings(store).name !== name) store.setSetting('machine.pendingName', name);
         store.setSetting('machine.name', name);
-        store.setSetting('machine.accept', url && input.accept ? 'yes' : 'no');
-        store.setSetting('machine.live', url && input.live ? 'yes' : 'no');
         store.db.exec('COMMIT');
       } catch (e) {
         store.db.exec('ROLLBACK');
@@ -401,19 +435,17 @@ else {
     );
     bind('cancelCodexConnection', ({ store }) => codexLogin.cancel(store));
     bind('openCodexVerification', () => shell.openExternal(verificationUrl));
+    bind('modelPreview', ({ store }, engine, taskId) => engines.modelPreview(store, engine, taskId));
     bind('modelCatalog', ({ store }, engine, taskId, projectId) => {
-      const cwd = taskId
-        ? store.task(taskId).folder
-        : projectId
-          ? store.project(projectId).folder
-          : store.data;
+      const task = taskId ? store.task(taskId) : null;
+      const cwd = task?.folder || (projectId ? store.project(projectId).folder : store.data);
       return modelCatalog(
         engines.command(
           store,
           vault,
           engine,
           undefined,
-          taskId ? store.task(taskId) : null,
+          task?.engine === engine ? task : null,
         ),
         cwd,
       );
@@ -570,16 +602,12 @@ else {
         throw Error('账号已切换。');
       const { task, id, prompt, images, permission, options, creation } =
         request;
-      runner.submit(
-        task,
-        prompt,
-        images,
-        id,
-        permission,
-        options,
-        creation,
-        hold === true,
-      );
+      try {
+        runner.submit(task, prompt, images, id, permission, options, creation, hold === true, request.firstAgent);
+      } catch (error) {
+        if (error.code === 'AGENT_FIXED') return { agentFixed: true };
+        throw error;
+      }
       return { id: task, project: runner.workspace.task(task).project };
     });
     bind('runImages', ({ runner }, task, run) => runner.images(task, run));
@@ -607,6 +635,7 @@ else {
     bind('beginQueueEdit', ({ runner }, task, id) =>
       runner.beginEdit(task, id),
     );
+    bind('releaseQueueEditors', ({ runner }, ids) => runner.releaseEditors(ids));
     bind('endQueueEdit', ({ runner }, task, id, text) =>
       runner.endEdit(task, id, text),
     );
@@ -657,7 +686,8 @@ else {
       const error = await shell.openPath(task.folder);
       if (error) throw new Error(error);
     });
-    openWindow();
+    if (app.isPackaged && !process.env.TARSCASE_PROFILE) app.setAsDefaultProtocolClient('tarscase');
+    openWindow(initialLink);
   });
   app.on('window-all-closed', () => {});
   app.on('before-quit', () => {

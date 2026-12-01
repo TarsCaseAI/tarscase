@@ -3,10 +3,10 @@ const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const { field } = require('./workspace.cjs');
 const chatImages = require('./chat-images.cjs');
-const { validatePermission, readModelOptions } = require('./engines.cjs');
+const { kinds, validatePermission, readModelOptions, engineId } = require('./engines.cjs');
 const { createEngineAgent } = require('./acp-agent.cjs');
 const { AcpTurn } = require('./acp-client.cjs');
-const { startChanges, finishChanges } = require('./turn-changes.cjs');
+const { startChanges, finishChanges, lineCounts } = require('./turn-changes.cjs');
 const { visibleRuns, historyPrompt } = require('./conversation-fork.cjs');
 
 const { ownership } = require('./process-guard.cjs');
@@ -50,6 +50,8 @@ class Runner {
       state TEXT NOT NULL, pid INTEGER, detail TEXT, started INTEGER NOT NULL,
       thread TEXT, reply TEXT)`);
     const columns = this.db.prepare('PRAGMA table_info(runs)').all();
+    if (!columns.some((column) => column.name === 'ended'))
+      this.db.exec('ALTER TABLE runs ADD COLUMN ended INTEGER');
     if (!columns.some((column) => column.name === 'revision'))
       this.db.exec(
         'ALTER TABLE runs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0',
@@ -59,6 +61,7 @@ class Runner {
       'thread',
       'reply',
       'model_options',
+      'native_engine',
       'change_note',
     ]) {
       if (!columns.some((column) => column.name === name))
@@ -73,16 +76,27 @@ class Runner {
       CREATE INDEX IF NOT EXISTS runs_task ON runs(task);
       CREATE TABLE IF NOT EXISTS run_messages (
         position INTEGER PRIMARY KEY, run TEXT NOT NULL REFERENCES runs(id),
-        item TEXT, text TEXT NOT NULL, UNIQUE(run, item)
+        item TEXT, text TEXT NOT NULL, phase TEXT, UNIQUE(run, item)
       );
       CREATE TABLE IF NOT EXISTS run_tools (
         run TEXT NOT NULL REFERENCES runs(id), item TEXT NOT NULL, title TEXT,
-        kind TEXT, status TEXT, approval TEXT, detail TEXT, PRIMARY KEY(run,item)
+        kind TEXT, status TEXT, approval TEXT, detail TEXT, after_message INTEGER, PRIMARY KEY(run,item)
       );
+      CREATE INDEX IF NOT EXISTS run_tools_run ON run_tools(run);
       CREATE TABLE IF NOT EXISTS run_changes (
         run TEXT NOT NULL REFERENCES runs(id), path TEXT NOT NULL, patch TEXT NOT NULL,
         PRIMARY KEY(run,path)
       )`);
+    if (!this.db.prepare('PRAGMA table_info(run_messages)').all().some((c) => c.name === 'phase'))
+      this.db.exec('ALTER TABLE run_messages ADD COLUMN phase TEXT');
+    const toolColumns = this.db.prepare('PRAGMA table_info(run_tools)').all();
+    if (!toolColumns.some((column) => column.name === 'after_message'))
+      this.db.exec('ALTER TABLE run_tools ADD COLUMN after_message INTEGER');
+    const changeColumns = this.db.prepare('PRAGMA table_info(run_changes)').all();
+    for (const name of ['added', 'removed']) {
+      if (!changeColumns.some((column) => column.name === name))
+        this.db.exec('ALTER TABLE run_changes ADD COLUMN ' + name + ' INTEGER');
+    }
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS queue_revision(task TEXT PRIMARY KEY,n INTEGER NOT NULL)',
     );
@@ -108,6 +122,16 @@ class Runner {
     for (const name of ['permission', 'model_options']) {
       if (!pendingColumns.some((column) => column.name === name))
         this.db.exec('ALTER TABLE pending_inputs ADD COLUMN ' + name + ' TEXT');
+    }
+    if (!this.workspace.getSetting('migration.taskModels')) {
+      this.db.exec(`INSERT OR IGNORE INTO task_models(task,model)
+        SELECT id, COALESCE(
+          (SELECT json_extract(model_options,'$.model') FROM pending_inputs WHERE task=t.id AND model_options IS NOT NULL ORDER BY rowid DESC LIMIT 1),
+          (SELECT json_extract(model_options,'$.model') FROM runs WHERE task=t.id AND model_options IS NOT NULL ORDER BY rowid DESC LIMIT 1),
+          (SELECT json_extract(r.model_options,'$.model') FROM conversation_forks f JOIN runs r ON r.id=f.through_run WHERE f.task=t.id), '')
+        FROM tasks t WHERE id IN (SELECT task FROM runs UNION SELECT task FROM pending_inputs
+          UNION SELECT task FROM withdrawn_inputs UNION SELECT task FROM conversation_forks)`);
+      this.workspace.setSetting('migration.taskModels', '1');
     }
   }
   history(task) {
@@ -138,13 +162,20 @@ class Runner {
       throw Error('无效的历史位置。');
     const turns = this.db
       .prepare(
-        `SELECT r.rowid AS seq,r.task AS owner,r.id,r.prompt,r.reply,r.state,r.detail,r.started,r.change_note AS changeNote,t.engine
+        `SELECT r.rowid AS seq,r.task AS owner,r.id,r.prompt,r.reply,r.state,r.detail,r.started,r.ended,r.change_note AS changeNote,t.engine
         FROM runs r JOIN tasks t ON t.id=r.task WHERE r.id IN (${visibleRuns}) AND r.rowid<? ORDER BY r.rowid DESC LIMIT 10`,
       )
       .all(task, task, before);
     for (const turn of turns) {
       turn.inherited = turn.owner !== task;
-      turn.reply = this.reply(turn);
+      const messages = this.messages(turn.id);
+      turn.reply = this.reply(turn, messages);
+      const offsets = new Map([[0, 0]]);
+      let end = 0;
+      for (const [index, message] of messages.entries()) {
+        end += (index ? 2 : 0) + message.text.length;
+        offsets.set(message.position, end);
+      }
       turn.imageCount =
         this.db
           .prepare('SELECT count(*) AS n FROM submission_images WHERE run=?')
@@ -152,14 +183,34 @@ class Runner {
         chatImages.paths(this.workspace.data, turn.id).length;
       turn.tools = this.db
         .prepare(
-          'SELECT item,title,kind,status,approval,detail FROM run_tools WHERE run=? ORDER BY rowid',
+          'SELECT item,title,kind,status,approval,detail,after_message FROM run_tools WHERE run=? ORDER BY rowid',
         )
-        .all(turn.id);
-      turn.changes = this.db
-        .prepare('SELECT path FROM run_changes WHERE run=? ORDER BY path')
-        .all(turn.id);
+        .all(turn.id)
+        .map(({ after_message, ...tool }) => ({
+          ...tool, replyOffset: offsets.get(after_message) ?? null,
+        }));
+      if (turn.state === 'done' && turn.reply) {
+        const final = messages.find((message) => message.phase === 'final_answer');
+        const lastTool = turn.tools.at(-1);
+        if (final) {
+          turn.finalReplyStart = offsets.get(final.position) - final.text.length;
+        } else if (lastTool) {
+          // Older turns saved each reply but did not record when the tools ran.
+          const offset = lastTool.replyOffset ?? turn.reply.length - (messages.at(-1)?.text || turn.reply).length;
+          turn.finalReplyStart = offset < turn.reply.length ? offset : 0;
+        }
+      }
+      turn.changes = this.changeList(turn.id);
     }
     return turns;
+  }
+  changeList(run) {
+    const files = this.db.prepare(
+      'SELECT path,added,removed,CASE WHEN added IS NULL THEN patch END AS uncached FROM run_changes WHERE run=? ORDER BY path',
+    );
+    return Array.from(files.iterate(run), ({ path, added, removed, uncached }) =>
+      uncached == null ? { path, added, removed } : { path, ...lineCounts(uncached) },
+    );
   }
   turnPatch(task, run, path) {
     const row = this.db
@@ -173,7 +224,8 @@ class Runner {
   recordTool(run, update) {
     this.db
       .prepare(
-        `INSERT INTO run_tools(run,item,title,kind,status,approval,detail) VALUES (?,?,?,?,?,?,?)
+        `INSERT INTO run_tools(run,item,title,kind,status,approval,detail,after_message)
+      VALUES (?,?,?,?,?,?,?,coalesce((SELECT max(position) FROM run_messages WHERE run=?),0))
       ON CONFLICT(run,item) DO UPDATE SET title=coalesce(?,run_tools.title,excluded.title),
         kind=coalesce(excluded.kind,run_tools.kind), approval=coalesce(excluded.approval,run_tools.approval),
         status=CASE WHEN (run_tools.status IN ('completed','failed') AND excluded.status IN ('pending','in_progress'))
@@ -191,13 +243,25 @@ class Runner {
         typeof update.rawOutput === 'string'
           ? update.rawOutput.slice(0, 500)
           : null,
+        run,
         update.title || null,
       );
   }
-  reply(run) {
-    const messages = this.db
-      .prepare('SELECT text FROM run_messages WHERE run=? ORDER BY position')
-      .all(run.id);
+  messageWriter(run) {
+    // ACP engines can reuse a message ID for commentary on both sides of a tool call.
+    const append = this.db.prepare(`INSERT INTO run_messages(run,item,text,phase)
+      VALUES ($run,json_array($item,(SELECT item FROM run_tools WHERE run=$run ORDER BY rowid DESC LIMIT 1)),$text,$phase)
+      ON CONFLICT(run,item) DO UPDATE SET text=run_messages.text || excluded.text, phase=coalesce(excluded.phase,run_messages.phase)`);
+    return (item, text, phase) => {
+      if (text) append.run({ run, item, text, phase: ['commentary', 'final_answer'].includes(phase) ? phase : null });
+    };
+  }
+  messages(run) {
+    return this.db
+      .prepare('SELECT position,text,phase FROM run_messages WHERE run=? ORDER BY position')
+      .all(run);
+  }
+  reply(run, messages = this.messages(run.id)) {
     return messages.length
       ? messages.map((m) => m.text).join('\n\n')
       : run.reply;
@@ -218,11 +282,16 @@ class Runner {
     selection = null,
     creation = null,
     hold = false,
+    firstAgent = null,
   ) {
     validatePermission(permission);
     if (!threadId.test(id) || !threadId.test(task))
       throw Error('无效的消息编号。');
     const options = readModelOptions(selection);
+    if (firstAgent != null) {
+      engineId(firstAgent);
+      if (creation) throw Error('新建任务时只需选择一次 Agent。');
+    }
     const items = chatImages.validate(images);
     const prompt = field(input || (items.length ? '请看图。' : ''), 64000);
     const source = creation && {
@@ -235,7 +304,7 @@ class Runner {
       throw Error('独立复核需要本机 Codex 项目任务。');
     if (
       source &&
-      (id !== task || !['codex', 'claude', 'deepseek'].includes(source.engine))
+      (id !== task || !kinds.includes(source.engine))
     )
       throw Error('无效的新任务。');
     const draft = JSON.stringify({
@@ -245,6 +314,7 @@ class Runner {
       options,
       source,
       images: items.length,
+      ...(firstAgent && { firstAgent }),
     });
     const digest = createHash('sha256')
       .update(
@@ -275,11 +345,19 @@ class Runner {
       if (source && this.db.prepare('SELECT 1 FROM tasks WHERE id=?').get(task))
         throw Error('新任务编号已存在。');
       if (source?.project) this.workspace.project(source.project);
-      const engine = source?.engine || this.workspace.editable(task).engine;
+      const current = source ? null : this.workspace.editable(task);
+      const engine = source?.engine || firstAgent || current.engine;
       if (items.length && engine === 'deepseek')
         throw Error('DeepSeek 当前支持文本消息。');
       this.db.exec('BEGIN IMMEDIATE');
       try {
+        if (firstAgent && current.engine !== firstAgent) {
+          if (current.lastModel != null || this.pair.owner(task) || this.pair.job(task) ||
+              this.db.prepare('SELECT 1 FROM submissions WHERE task=? LIMIT 1').get(task))
+            throw Object.assign(Error('该对话已固定 Agent。'), { code: 'AGENT_FIXED' });
+          const profile = firstAgent === 'codex' ? this.workspace.getSetting('codex.activeProfile') : null;
+          this.db.prepare('UPDATE tasks SET engine=?,codex_profile=? WHERE id=?').run(firstAgent, profile || null, task);
+        }
         this.db
           .prepare('INSERT INTO submissions VALUES(?,?,?,?)')
           .run(id, task, digest, draft);
@@ -324,6 +402,10 @@ class Runner {
       !this.pending(task).length;
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (!options && current.lastModel) options = readModelOptions({ model: current.lastModel });
+      this.db.prepare(`INSERT INTO task_models(task,model) VALUES(?,?)
+        ON CONFLICT(task) DO UPDATE SET model=excluded.model WHERE model!=excluded.model`)
+        .run(task, options?.model || '');
       this.db
         .prepare(
           'INSERT INTO pending_inputs(id,task,prompt,images,permission,model_options) VALUES(?,?,?,?,?,?)',
@@ -412,15 +494,15 @@ class Runner {
     this.continuing.clear();
     this.editing.clear();
   }
-  releaseEditors() {
+  releaseEditors(ids = [...this.editing]) {
     const find = this.db.prepare('SELECT task FROM pending_inputs WHERE id=?');
-    for (const id of this.editing) {
+    for (const id of ids) {
+      if (!this.editing.delete(id)) continue;
       const queued = find.get(id);
       if (!queued) continue;
       this.automatic.delete(this.latest(queued.task)?.id);
       this.continuing.delete(queued.task);
     }
-    this.editing.clear();
   }
   activeTask() {
     return this.db
@@ -580,9 +662,9 @@ class Runner {
           .run(id);
         row = this.db
           .prepare(
-            'UPDATE runs SET state=?,detail=?,pid=NULL WHERE id=? AND state=? RETURNING task',
+            'UPDATE runs SET state=?,detail=?,ended=?,pid=NULL WHERE id=? AND state=? RETURNING task',
           )
-          .get(state, detail, id, 'running');
+          .get(state, detail, Date.now(), id, 'running');
         this.db.exec('RELEASE finish_run');
       } catch (e) {
         // SQLITE_FULL can already have rolled back the transaction.
@@ -653,11 +735,15 @@ class Runner {
       64000,
     );
     const guard = process.platform === 'win32' ? randomUUID() : null;
+    const previous = this.latest(taskId);
+    if (!options && previous?.model_options) options = JSON.parse(previous.model_options);
     const command = {
       ...this.command(task.engine, options?.model, task),
       guard,
     };
-    const thread = this.latest(taskId)?.thread ?? null;
+    if (!options && command.model) options = readModelOptions({ model: command.model });
+    const thread = command.native && previous?.native_engine !== command.native
+      ? null : previous?.thread ?? null;
     const folder = path.join(this.workspace.data, 'logs');
     fs.mkdirSync(folder, { recursive: true });
     const logFile = path.join(folder, id + '.log');
@@ -672,7 +758,12 @@ class Runner {
           data: bytes.toString('base64'),
         })),
       ];
-      const history = historyPrompt(this, taskId, thread);
+      const legacyHistory = command.native === 'deepseek' && this.db.prepare(
+        "SELECT 1 FROM runs WHERE task=? AND native_engine IS NULL AND state='done' LIMIT 1"
+      ).get(taskId) && !this.db.prepare(
+        "SELECT 1 FROM runs WHERE task=? AND native_engine='deepseek' AND state='done' LIMIT 1"
+      ).get(taskId);
+      const history = historyPrompt(this, taskId, thread, legacyHistory);
       if (history) content.unshift({ type: 'text', text: history });
       const brief = this.pair.context(taskId,id);
       if (brief) content.unshift({type:'text',text:brief});
@@ -686,9 +777,11 @@ class Runner {
         )
           throw Error('这条消息已开始或已撤回。');
         this.workspace.reopen(taskId);
+        if (options?.model)
+          this.db.prepare("UPDATE task_models SET model=? WHERE task=? AND model=''").run(options.model, taskId);
         this.db
           .prepare(
-            "INSERT INTO runs(id,task,prompt,state,started,thread,model_options,guard) VALUES (?,?,?,'running',?,?,?,?)",
+            "INSERT INTO runs(id,task,prompt,state,started,thread,model_options,guard,native_engine) VALUES (?,?,?,'running',?,?,?,?,?)",
           )
           .run(
             id,
@@ -698,6 +791,7 @@ class Runner {
             thread,
             options && JSON.stringify(options),
             guard,
+            command.native || null,
           );
         this.db.exec('COMMIT');
       } catch (e) {
@@ -711,24 +805,32 @@ class Runner {
           this.db
             .prepare('UPDATE runs SET thread=? WHERE id=?')
             .run(nativeId, id);
-      const adapter = command.managed
-        ? {
-            ...require('./managed-codex.cjs').transport(
-              command,
-              task.folder,
-              fd,
-            ),
-            thread,
-            onThread,
-          }
-        : createEngineAgent({ command, task, thread, fd, onSpawn, onThread });
+      const onModel = model => {
+        if (options || !model) return;
+        try { options = readModelOptions({ model }); } catch { return; }
+        this.db.exec('SAVEPOINT resolve_model');
+        try {
+          this.db.prepare("UPDATE task_models SET model=? WHERE task=? AND model=''").run(model, taskId);
+          this.db.prepare('UPDATE runs SET model_options=?, revision=revision+1 WHERE id=?').run(JSON.stringify(options), id);
+          this.db.exec('RELEASE resolve_model');
+        } catch (error) {
+          this.db.exec('ROLLBACK TO resolve_model; RELEASE resolve_model');
+          throw error;
+        }
+      };
+      let adapter;
+      if (command.managed || command.native) {
+        const io = command.native
+          ? require('./native-agents.cjs').transport(command, task, permission, fd)
+          : require('./managed-codex.cjs').transport(command, task.folder, fd);
+        adapter = { ...io, thread, onThread, onModel };
+      } else {
+        adapter = createEngineAgent({ command, task, thread, fd, onSpawn, onThread, onModel });
+      }
       if (adapter.pid) onSpawn(adapter.pid);
-      const append = this.db
-        .prepare(`INSERT INTO run_messages(run,item,text) VALUES (?,?,?)
-        ON CONFLICT(run,item) DO UPDATE SET text=run_messages.text || excluded.text`);
       const session = new AcpTurn(
         adapter,
-        (item, text) => append.run(id, item, text),
+        this.messageWriter(id),
         (update) => this.recordTool(id, update),
         (caps) =>
           this.workspace.setSetting(
@@ -775,10 +877,12 @@ class Runner {
           this.db.exec('BEGIN');
           try {
             const insert = this.db.prepare(
-              'INSERT INTO run_changes(run,path,patch) VALUES (?,?,?)',
+              'INSERT INTO run_changes(run,path,patch,added,removed) VALUES (?,?,?,?,?)',
             );
-            for (const file of result.files)
-              insert.run(id, file.path, file.patch);
+            for (const file of result.files) {
+              const { added, removed } = lineCounts(file.patch);
+              insert.run(id, file.path, file.patch, added, removed);
+            }
             note.run(result.note, id);
             this.db.exec('COMMIT');
           } catch {
@@ -868,7 +972,10 @@ class Runner {
           'SELECT r.model_options FROM conversation_forks f JOIN runs r ON r.id=f.through_run WHERE f.task=?',
         )
         .get(task);
-    result.modelOptions = JSON.parse(selection?.model_options || null);
+    result.lastModel = this.db.prepare('SELECT model FROM task_models WHERE task=?').get(task)?.model ?? null;
+    const options = JSON.parse(selection?.model_options || null);
+    result.modelOptions = result.lastModel && result.lastModel !== options?.model
+      ? readModelOptions({ model: result.lastModel }) : options;
     result.activity = activity;
     if (!run) return result;
     if (view?.summary) {

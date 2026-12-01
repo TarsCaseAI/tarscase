@@ -10,6 +10,17 @@ const channels = [
   'cancelSignIn',
   'projects',
   'navigation',
+  'updateProject',
+  'removeProject',
+  'archiveProject',
+  'showProject',
+  'setTaskFlag',
+  'conversationLink',
+  'copyConversationLink',
+  'locateConversation',
+  'openConversationWindow',
+  'windowConversation',
+  'renameMachine',
   'machineDirectory',
   'revokeDevice',
   'deviceSettings',
@@ -26,6 +37,7 @@ const channels = [
   'cancelCodexConnection',
   'openCodexVerification',
   'modelCatalog',
+  'modelPreview',
   'saveEngine',
   'chooseEngineFile',
   'remoteCatalog',
@@ -84,6 +96,9 @@ const channels = [
   'folder',
 ];
 const api = {};
+api.onSidebarChanged = listener => {
+  ipcRenderer.on('studio:sidebarChanged', () => listener());
+};
 api.onAccountChanged = (listener) => {
   ipcRenderer.on('studio:accountChanged', () => listener());
 };

@@ -2,7 +2,29 @@
   const api = window.studio;
   const el = (id) => document.getElementById(id);
   const names = { github: 'GitHub', google: 'Google' };
-  const avatarImage = el('avatarImage');
+  let avatarUrl = null, avatarInitial = '你';
+  class AccountAvatar extends HTMLElement {
+    connectedCallback() {
+      this.render();
+    }
+    render() {
+      const initial = document.createElement('span');
+      initial.textContent = avatarInitial;
+      this.replaceChildren(initial);
+      if (!avatarUrl) return;
+      const image = new Image();
+      image.alt = '';
+      image.referrerPolicy = 'no-referrer';
+      image.hidden = true;
+      image.onload = () => {
+        initial.hidden = true;
+        image.hidden = false;
+      };
+      image.src = avatarUrl;
+      this.append(image);
+    }
+  }
+  customElements.define('account-avatar', AccountAvatar);
   let expiresTimer,
     workspaceOpen = false,
     version = 0;
@@ -12,22 +34,16 @@
     el('accountNotice').hidden = !text;
   }
   function showAvatar(account) {
-    el('avatar').textContent = Array.from(account?.name || 'T')[0].toUpperCase();
+    const initial = Array.from(account?.name || '你')[0].toUpperCase();
     const src =
       account?.provider === 'github' && account.id
         ? `https://avatars.githubusercontent.com/u/${encodeURIComponent(account.id)}?s=64`
         : null;
-    if (avatarImage.getAttribute('src') === src) return;
-    avatarImage.hidden = true;
-    if (src) avatarImage.src = src;
-    else avatarImage.removeAttribute('src');
+    if (avatarUrl === src && avatarInitial === initial) return;
+    avatarUrl = src;
+    avatarInitial = initial;
+    document.querySelectorAll('account-avatar').forEach((avatar) => avatar.render());
   }
-  avatarImage.onload = () => {
-    avatarImage.hidden = !avatarImage.naturalWidth;
-  };
-  avatarImage.onerror = () => {
-    avatarImage.hidden = true;
-  };
   async function refresh() {
     const request = ++version;
     const state = await api.accountStatus();
@@ -46,22 +62,26 @@
         window.location.reload();
         return;
       }
-      el('accountDialog').append(el('accountPanel'));
+      el('settingsAccount').append(el('accountPanel'));
       window.dispatchEvent(new Event('workspaceOpened'));
     }
     el('accountName').textContent = account?.name || '登录账号';
     showAvatar(account);
     el('accountMenu').title = account
-      ? account.name + ' · ' + names[account.provider]
+      ? '账号设置 · ' + account.name
       : '登录账号';
     el('accountSummary').textContent = account
-      ? '当前账号为 ' + account.name + '（' + names[account.provider] + '）'
+      ? account.name
       : state.unreadable
         ? '无法读取已保存的授权，可退出后重新登录。'
         : state.expired
           ? '上次授权已过期，请重新登录。'
           : '';
     el('accountSummary').hidden = !el('accountSummary').textContent;
+    el('accountProvider').textContent = account
+      ? names[account.provider] + ' 登录'
+      : '';
+    el('accountProvider').hidden = !account;
     el('continueAccount').hidden = !account || workspaceOpen;
     el('loginOptions').hidden = !!pending || !!account;
     el('githubLogin').disabled = !state.github;
@@ -124,6 +144,21 @@
     execute(verify);
   };
   el('closeAccount').onclick = () => el('accountDialog').close();
+  function openSetting(open) {
+    const dialog = el('accountDialog');
+    if (dialog.ariaBusy === 'true') return;
+    return execute(async () => {
+      dialog.ariaBusy = 'true';
+      try {
+        await open();
+      } finally {
+        dialog.ariaBusy = 'false';
+      }
+    });
+  }
+  el('accountEngine').onclick = () => openSetting(engineSettings.openDefault);
+  el('accountMachines').onclick = () =>
+    openSetting(() => deviceSettings.open(true));
   el('continueAccount').onclick = () =>
     execute(async () => {
       notice();

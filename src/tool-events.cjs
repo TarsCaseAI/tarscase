@@ -47,61 +47,37 @@ function codexTool(item, phase) {
   };
 }
 
-function claudeTools(event) {
-  if (event.type === 'tool_progress' && event.tool_use_id)
-    return [
+function claudeTool(block) {
+  if (block.type === 'tool_use' && block.id) {
+    const input = block.input || {};
+    const kind =
       {
-        sessionUpdate: 'tool_call_update',
-        toolCallId: event.tool_use_id,
-        status: 'in_progress',
-        ...(Number.isFinite(event.elapsed_time_seconds) && {
-          rawOutput: '已运行 ' + Math.floor(event.elapsed_time_seconds) + ' 秒',
-        }),
-      },
-    ];
-  if (
-    !['assistant', 'user'].includes(event.type) ||
-    !Array.isArray(event.message?.content)
-  )
-    return [];
-  const updates = [];
-  for (const block of event.message.content) {
-    if (block.type === 'tool_use' && block.id) {
-      const input = block.input || {};
-      const kind =
-        {
-          Read: 'read',
-          Edit: 'edit',
-          Write: 'edit',
-          MultiEdit: 'edit',
-          Bash: 'execute',
-          PowerShell: 'execute',
-          Grep: 'search',
-          Glob: 'search',
-          WebSearch: 'search',
-          WebFetch: 'fetch',
-        }[block.name] || 'other';
-      const detail =
-        input.command ||
-        input.file_path ||
-        input.pattern ||
-        input.query ||
-        input.url;
-      updates.push({
-        sessionUpdate: 'tool_call',
-        toolCallId: block.id,
-        kind,
-        title: String(detail || block.name || '调用工具').slice(0, 500),
-        status: 'in_progress',
-      });
-    }
-    if (block.type === 'tool_result' && block.tool_use_id)
-      updates.push({
-        sessionUpdate: 'tool_call_update',
-        toolCallId: block.tool_use_id,
-        status: block.is_error ? 'failed' : 'completed',
-      });
+        Read: 'read',
+        Edit: 'edit',
+        Write: 'edit',
+        MultiEdit: 'edit',
+        Bash: 'execute',
+        PowerShell: 'execute',
+        Grep: 'search',
+        Glob: 'search',
+        WebSearch: 'search',
+        WebFetch: 'fetch',
+      }[block.name] || 'other';
+    const detail =
+      input.command || input.file_path || input.pattern || input.query || input.url;
+    return {
+      sessionUpdate: 'tool_call',
+      toolCallId: block.id,
+      kind,
+      title: String(detail || block.name || '调用工具').slice(0, 500),
+      status: 'in_progress',
+    };
   }
-  return updates;
+  if (block.type === 'tool_result' && block.tool_use_id)
+    return {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: block.tool_use_id,
+      status: block.is_error ? 'failed' : 'completed',
+    };
 }
-module.exports = { codexTool, claudeTools };
+module.exports = { codexTool, claudeTool };

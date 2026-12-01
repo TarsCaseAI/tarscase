@@ -35,6 +35,80 @@ function fixture(t) {
   return { app, project, repo, data, root };
 }
 
+test('sidebar actions keep project files and history, and archive a whole project atomically', (t) => {
+  const { app, repo, project } = fixture(t);
+  git(repo, 'branch', 'topic');
+  app.updateProject(project.id, { name: '  工作台  ', defaultBranch: 'topic' });
+  const first = app.createTask(project.id, 'first');
+  const second = app.createTask(project.id, 'second');
+  const chat = app.createChat('ordinary');
+  assert.equal(first.target, 'topic');
+  app.setTaskFlag(first.id, 'pinned', true);
+  app.setTaskFlag(second.id, 'unread', true);
+  const [group] = app.navigation().projects;
+  assert.equal(group.name, '工作台');
+  assert.deepEqual(group.tasks.map(t => [t.title, t.pinned, t.unread]), [['first', 1, 0], ['second', 0, 1]]);
+  assert.throws(() => app.archiveProject(project.id, id => { if (id === first.id) throw Error('busy'); }), /busy/);
+  assert.equal(app.navigation().projects[0].tasks.length, 2);
+  app.archiveProject(project.id, () => {});
+  assert.equal(app.navigation(true).projects[0].tasks.length, 2);
+  app.removeProject(project.id);
+  assert.equal(app.navigation(true).projects.length, 0);
+  assert.equal(app.navigation().chats[0].id, chat.id);
+  assert.ok(fs.existsSync(first.folder));
+  assert.equal(app.openProject(repo).id, project.id);
+  assert.equal(app.navigation(true).projects[0].name, '工作台');
+  assert.equal(app.task(first.id).archived, 1);
+});
+
+test('queued turns keep their chosen models across restart within the same agent', t => {
+  const { app, data, project } = fixture(t);
+  const id = () => require('node:crypto').randomUUID();
+  const chosen = { model: 'model-a', effort: 'high', tier: 'default' };
+  const runner = new Runner(app, () => { throw Error('held'); });
+  for (const projectId of [null, project.id]) {
+    const task = id();
+    runner.submit(task, 'first', [], task, null, chosen,
+      { project: projectId, engine: 'claude', branch: projectId && 'main' }, true);
+    assert.equal(runner.output(task).modelOptions.model, chosen.model);
+    runner.submit(task, 'next', [], id(), null, { ...chosen, effort: 'low' }, null, true);
+    assert.equal(JSON.parse(runner.pending(task)[1].model_options).effort, 'low');
+    const reopened = new Workspace(data);
+    try {
+      const afterRestart = new Runner(reopened, () => { throw Error('held'); });
+      afterRestart.submit(task, 'switch model', [], id(), null, { model: 'other-model' }, null, true);
+      afterRestart.submit(task, 'no override', [], id(), null, null, null, true);
+      assert.deepEqual(afterRestart.pending(task).map(row => JSON.parse(row.model_options).model),
+        ['model-a', 'model-a', 'other-model', 'other-model']);
+      const nav = reopened.navigation();
+      const saved = (projectId ? nav.projects[0].tasks : nav.chats)[0];
+      assert.equal(saved.engine, 'claude');
+      assert.equal(saved.lastModel, 'other-model');
+    } finally { reopened.close(); }
+  }
+});
+
+test('upgrading existing conversations retains their most recent model and allows switching', t => {
+  const { app, data } = fixture(t);
+  new Runner(app, () => {});
+  const old = app.createChat('old'), empty = app.createChat('empty');
+  const insert = app.db.prepare("INSERT INTO runs(id,task,prompt,state,started,model_options) VALUES(?,?,'old','done',1,?)");
+  insert.run('first', old.id, JSON.stringify({ model: 'earlier' }));
+  insert.run('last', old.id, JSON.stringify({ model: 'latest' }));
+  app.db.prepare("DELETE FROM settings WHERE name='migration.taskModels'").run();
+  const upgraded = new Workspace(data);
+  try {
+    const runner = new Runner(upgraded, () => {});
+    assert.equal(upgraded.task(old.id).lastModel, 'latest');
+    assert.equal(upgraded.task(empty.id).lastModel, null);
+    runner.submit(empty.id, 'choose agent before sending', [], undefined, null, { model: 'first' }, null, true, 'claude');
+    assert.equal(upgraded.task(empty.id).engine, 'claude');
+    assert.throws(() => runner.submit(empty.id, 'switch agent', [], undefined, null, null, null, true, 'codex'), /Agent/);
+    runner.submit(old.id, 'continue', [], undefined, null, { model: 'other' }, null, true);
+    assert.equal(JSON.parse(runner.pending(old.id)[0].model_options).model, 'other');
+  } finally { upgraded.close(); }
+});
+
 test('queued turns keep FIFO order, hold during edits and run only once including images', async (t) => {
   const { app, root } = fixture(t);
   const chat = app.createChat('queue');
@@ -195,11 +269,11 @@ test('a conversation fork keeps exactly the selected history, starts an independ
     .prepare("UPDATE runs SET model_options=? WHERE id='two'")
     .run(JSON.stringify({ model: 'chosen-model' }));
   app.db
-    .prepare("INSERT INTO run_changes VALUES('two','sample.txt','saved diff')")
+    .prepare("INSERT INTO run_changes(run,path,patch) VALUES('two','sample.txt','saved diff')")
     .run();
   app.db
     .prepare(
-      "INSERT INTO run_changes VALUES('three','sample.txt','later diff')",
+      "INSERT INTO run_changes(run,path,patch) VALUES('three','sample.txt','later diff')",
     )
     .run();
   const forkId = require('node:crypto').randomUUID();
@@ -992,6 +1066,8 @@ test('turn changes keep dirty baselines, command edits, and frozen history acros
   const id = runner.submit(task.id, 'build');
   await waitForRun(runner, task.id);
   const [turn] = runner.timeline(task.id);
+  assert.ok(turn.ended >= turn.started);
+  assert.deepEqual(turn.changes.map(f => [f.added, f.removed]), [[2, 1], [1, 0]]);
   assert.deepEqual(
     turn.tools.map((x) => [x.title, x.status]),
     [['build', 'completed']],

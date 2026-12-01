@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { kinds } = require('./engines.cjs');
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 class RemoteOutbox {
@@ -15,7 +16,7 @@ class RemoteOutbox {
       !uuid.test(job.id) ||
       (job.project != null && !uuid.test(job.project)) ||
       (job.task != null && !uuid.test(job.task)) ||
-      !['codex', 'claude', 'deepseek'].includes(job.engine) ||
+      !kinds.includes(job.engine) ||
       typeof job.prompt !== 'string' ||
       !job.prompt.trim() ||
       job.prompt.length > 64000

@@ -47,14 +47,17 @@ const pendingView = (() => {
     previous = '';
   const button = (text, click) => {
     const b = document.createElement('button');
-    b.textContent = text;
-    b.className = 'text-button';
+    b.title = text;
+    b.setAttribute('aria-label', text);
+    b.className = 'icon-button';
+    if (text === '编辑') b.append($('newTask').querySelector('svg').cloneNode(true));
+    else b.textContent = '×';
     b.onclick = () => action(click);
     return b;
   };
   function render(taskId, items = [], active = false, issue = '') {
     $('pendingBox').hidden = !taskId || !items.length;
-    $('queueCount').textContent = '待发送 · ' + items.length;
+    $('pendingCount').textContent = items.length + ' 条待发送';
     $('resumeQueue').hidden = active;
     $('queueIssue').hidden = !issue;
     $('queueIssue').textContent = issue || '';

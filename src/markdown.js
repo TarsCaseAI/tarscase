@@ -5,7 +5,13 @@ const conversationMarkdown = (() => {
   md.renderer.rules.image = (tokens, index) =>
     md.utils.escapeHtml(tokens[index].content || '图片');
   const safeLink = md.validateLink.bind(md);
-  md.validateLink = (href) => /^https?:\/\//i.test(href) && safeLink(href);
+  function fileReference(href) {
+    if (/^[a-z]:[\\/]/i.test(href)) return true;
+    if (/^(?:[a-z][\w+.-]*:|[\\/]{2}|[#?])/i.test(href)) return false;
+    return /^(?:[\\/]|\.{1,2}[\\/])/.test(href) ||
+      /^[^?#]+\.[a-z0-9]+(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/i.test(href);
+  }
+  md.validateLink = (href) => safeLink(href) && (/^https?:\/\//i.test(href) || fileReference(href));
 
   function codeBlock(pre) {
     const code = pre.querySelector('code');
@@ -39,6 +45,17 @@ const conversationMarkdown = (() => {
     template.innerHTML = md.render(source);
     for (const pre of template.content.querySelectorAll('pre')) codeBlock(pre);
     for (const link of template.content.querySelectorAll('a[href]')) {
+      const href = link.getAttribute('href');
+      if (fileReference(href)) {
+        const reference = document.createElement('span');
+        reference.className = 'file-reference';
+        reference.title = md.normalizeLinkText(href);
+        reference.append(...link.childNodes);
+        if (/^(?:[a-z]:[\\/]|[\\/])/i.test(reference.textContent))
+          reference.textContent = reference.textContent.split(/[\\/]/).at(-1);
+        link.replaceWith(reference);
+        continue;
+      }
       link.onclick = (event) => {
         event.preventDefault();
         api.openWebLink(link.href).catch(showError);

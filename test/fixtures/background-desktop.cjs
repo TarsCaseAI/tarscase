@@ -100,7 +100,7 @@ app.on('browser-window-created', (_, win) => {
           await js("$('continueAccount').click()");
           await until(() =>
             js(
-              "!busy && task?.id && $('homeCounts').textContent.includes('10000')",
+              "!busy && task?.id && chats.length === 10000 && !$('details').hidden",
             ),
           );
           const firstScreenMs =

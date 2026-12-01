@@ -1,7 +1,10 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { parse: parseToml } = require('smol-toml');
 const managedCodex = require('./managed-codex.cjs');
-const kinds = ['codex', 'claude', 'deepseek'];
+const nativeAgents = require('./native-agents.cjs');
+const kinds = ['codex', 'claude', 'deepseek', 'kimi'];
 const modelIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:/\[\]-]{0,119}$/;
 function engineId(value = 'codex') {
   if (!kinds.includes(value)) throw Error('请选择有效的引擎。');
@@ -9,6 +12,24 @@ function engineId(value = 'codex') {
 }
 function saved(store, id) {
   return JSON.parse(store.getSetting('engine.' + engineId(id)) || '{}');
+}
+function modelPreview(store, id, taskId) {
+  const { model, account } = saved(store, id);
+  if (id !== 'codex') return { model: model || (nativeAgents.runtimes[id] ? nativeAgents.provider(id, account).model : null) };
+  const binding = taskId ? store.task(taskId).codex_profile : store.getSetting('codex.activeProfile');
+  const home = managedCodex.profileHome(store, binding) || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  try {
+    const config = parseToml(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'));
+    const profile = config.profiles?.[config.profile];
+    const selected = model || profile?.model || config.model;
+    const effort = profile?.model_reasoning_effort || config.model_reasoning_effort;
+    return {
+      model: typeof selected === 'string' ? selected : null,
+      effort: typeof effort === 'string' ? effort : null,
+    };
+  } catch {
+    return { model: model || null };
+  }
 }
 function desktopCodex() {
   if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) return '';
@@ -51,6 +72,12 @@ function findProgram(id, configured) {
 }
 function profile(store, id) {
   const config = saved(store, id);
+  if (nativeAgents.runtimes[id])
+    return {
+      id, bundled: true, file: '', program: nativeAgents.binary,
+      model: config.model || '', account: config.account || 'coding',
+      hasKey: !!config.key, ready: !!config.key && nativeAgents.installed(id),
+    };
   const file =
     config.file || (id === 'codex' ? store.getSetting('codex') : '') || '';
   const program =
@@ -66,13 +93,13 @@ function profile(store, id) {
     program,
     model: config.model || '',
     hasKey: !!config.key,
-    ready: !!program && (id !== 'deepseek' || !!config.key),
+    ready: !!program,
   };
 }
 function saveProfile(store, vault, id, input) {
   const current = saved(store, id);
   const model = String(input.model || '').trim(),
-    file = String(input.file || '').trim();
+    file = nativeAgents.runtimes[id] ? '' : String(input.file || '').trim();
   if (model && !modelIdPattern.test(model)) throw Error('模型名称无效。');
   if (id === 'codex' && process.platform === 'win32') {
     store.setSetting('engine.codex', JSON.stringify({ model }));
@@ -86,7 +113,9 @@ function saveProfile(store, vault, id, input) {
       !findProgram(id, file))
   )
     throw Error('请选择本机有效的 CLI 可执行文件。');
-  let key = input.clearKey ? undefined : current.key;
+  const account = id === 'kimi' ? input.account || current.account || 'coding' : undefined;
+  if (account) nativeAgents.provider(id, account);
+  let key = input.clearKey || (current.account && current.account !== account) ? undefined : current.key;
   if (input.key) {
     if (
       id === 'codex' ||
@@ -97,7 +126,7 @@ function saveProfile(store, vault, id, input) {
       throw Error('API Key 格式无效。');
     key = vault.seal(input.key);
   }
-  store.setSetting('engine.' + id, JSON.stringify({ file, model, key }));
+  store.setSetting('engine.' + id, JSON.stringify({ file, model, key, account }));
   if (id === 'codex') store.setSetting('codex', file);
   return profile(store, id);
 }
@@ -153,6 +182,12 @@ function command(store, vault, id = 'codex', model, task) {
   const p = profile(store, id);
   if (!p.ready) throw Error('请先在执行机器上配置 ' + id + ' 的程序和凭据。');
   const result = { engine: id, file: p.program, model: model || p.model };
+  if (p.bundled) {
+    const service = nativeAgents.provider(id, p.account);
+    return { ...result, native: id, model: result.model || service.model,
+      baseUrl: service.url, key: vault.open(saved(store, id).key),
+      home: path.join(store.data, 'agent-sessions', id) };
+  }
   if (id === 'codex')
     return {
       ...result,
@@ -168,23 +203,10 @@ function command(store, vault, id = 'codex', model, task) {
     for (const name of Object.keys(env))
       if (/^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_TOKEN)/i.test(name))
         delete env[name];
-    if (id === 'deepseek') {
-      result.model ||= 'deepseek-flash';
-      Object.assign(env, {
-        ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
-        ANTHROPIC_AUTH_TOKEN: vault.open(key),
-        ANTHROPIC_MODEL: result.model,
-        ANTHROPIC_DEFAULT_OPUS_MODEL: result.model,
-        ANTHROPIC_DEFAULT_SONNET_MODEL: result.model,
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: result.model,
-        CLAUDE_CODE_SUBAGENT_MODEL: result.model,
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-      });
-    } else
-      Object.assign(env, {
-        ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
-        ANTHROPIC_API_KEY: vault.open(key),
-      });
+    Object.assign(env, {
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      ANTHROPIC_API_KEY: vault.open(key),
+    });
     result.env = env;
   }
   return result;
@@ -328,6 +350,7 @@ function invocation(
 }
 module.exports = {
   kinds,
+  modelPreview,
   engineId,
   profile,
   saveProfile,

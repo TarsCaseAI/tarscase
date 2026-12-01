@@ -1,15 +1,21 @@
-const engineNames = { codex: 'Codex', deepseek: 'DeepSeek', claude: 'Claude' };
+const engineNames = { codex: 'Codex', deepseek: 'DeepSeek', claude: 'Claude', kimi: 'Kimi' };
 for (const close of document.querySelectorAll('[data-close]'))
   close.onclick = () => close.closest('dialog').close();
 const engineSettings = (() => {
   let profiles = [],
-    preferred = 'codex';
+    defaultEngine = 'codex',
+    draftEngine;
   let selected = 'codex',
-    onboarding = false,
+    purpose = 'configure',
     firstRun = false;
   let loginTask = null,
     generation = 0,
     poll;
+  const editorLabels = {
+    configure: { title: '本机引擎配置', save: '保存引擎' },
+    firstRun: { title: '选择并配置模型', save: '保存并进入工作区' },
+    default: { title: '新对话默认引擎', save: '设为默认引擎' },
+  };
   function stopPolling() {
     generation++;
     clearTimeout(poll);
@@ -83,16 +89,20 @@ const engineSettings = (() => {
     const id = $('runEngine').value;
     modelPicker.select(profiles.find((p) => p.id === id));
   }
+  function setDefault(id) {
+    defaultEngine = id;
+    draftEngine = null;
+    $('accountDefaultEngine').textContent = engineNames[id];
+    if (!task && !$('pairEnabled').checked) $('runEngine').value = id;
+  }
   async function loadModels() {
     const [available, initial] = await Promise.all([
       api.engineProfiles(),
       api.initialEngine(),
     ]);
     profiles = available;
-    preferred = initial.preferred;
+    setDefault(initial.preferred);
     firstRun = initial.firstRun;
-    if (!task) $('runEngine').value = preferred;
-    modelLabel();
   }
   function fields() {
     stopPolling();
@@ -103,7 +113,9 @@ const engineSettings = (() => {
         String(button.dataset.engine === selected),
       );
     $('codexConnect').hidden = !p.managed;
-    $('engineFileField').hidden = $('browseEngine').hidden = !!p.managed;
+    $('engineFileField').hidden = $('browseEngine').hidden = !!(p.managed || p.bundled);
+    $('kimiAccountField').hidden = p.id !== 'kimi';
+    $('kimiAccount').value = p.account || 'coding';
     $('connectLocal').hidden = !!loginTask;
     $('codexKey').value = '';
     if (p.managed) {
@@ -126,21 +138,21 @@ const engineSettings = (() => {
           : 'Codex 随应用安装。新的连接用于之后创建的对话。'
         : '使用本机已登录的 Codex CLI。',
       claude: '使用本机 Claude Code 登录，或填写 Anthropic API Key。',
-      deepseek:
-        '使用本机 Claude Code 连接 DeepSeek 官方 API，需要 DeepSeek API Key。',
+      deepseek: '填写 DeepSeek 开放平台的 API Key。',
+      kimi: '填写所选平台的 API Key。',
     }[p.id];
     $('engineStatus').textContent = '';
   }
-  async function open(id, taskId = null, first = false) {
-    onboarding = first;
-    $('firstEngineHint').hidden = !first;
-    $('engineSettingsTitle').textContent = first
-      ? '选择并配置模型'
-      : '本机引擎配置';
-    $('saveEngine').textContent = first ? '保存并进入工作区' : '保存引擎';
+  async function open(id, taskId = null, origin = 'configure') {
+    const available = await api.engineProfiles();
+    if (origin === 'default' && !$('accountDialog').open) return;
+    purpose = origin;
+    const first = purpose === 'firstRun';
+    $('engineSettingsTitle').textContent = editorLabels[purpose].title;
+    $('saveEngine').textContent = editorLabels[purpose].save;
     $('dismissEngine').textContent = first ? '稍后配置' : '关闭';
     loginTask = taskId;
-    profiles = await api.engineProfiles();
+    profiles = available;
     selected = id;
     fields();
     $('engineSettings').showModal();
@@ -157,8 +169,14 @@ const engineSettings = (() => {
     }
   };
   $('runEngine').onchange = () => {
-    preferred = $('runEngine').value;
+    if (task) drafts.set(task.id, { ...drafts.get(task.id), agent: $('runEngine').value });
+    else draftEngine = $('runEngine').value;
     modelLabel();
+  };
+  $('kimiAccount').onchange = () => {
+    $('engineKey').value = '';
+    $('engineKey').placeholder = '';
+    $('engineModel').value = '';
   };
   $('configureEngine').onclick = () => action(() => open($('runEngine').value));
   $('browseEngine').onclick = async () => {
@@ -174,29 +192,30 @@ const engineSettings = (() => {
     $('saveEngine').disabled = true;
     try {
       const id = selected;
+      const makeDefault = purpose !== 'configure' || (!task && !loginTask);
       const p = await api.saveEngine(id, {
         file: $('engineFile').value,
         model: $('engineModel').value,
         key: $('engineKey').value.trim(),
+        account: id === 'kimi' ? $('kimiAccount').value : undefined,
         clearKey: $('clearEngineKey').checked,
-        makeDefault: onboarding || (!task && !loginTask),
+        makeDefault,
       });
-      if (id !== selected || !$('engineSettings').open) return;
       profiles = profiles.map((item) => (item.id === id ? p : item));
-      fields();
-      if (p.ready && !task) {
-        preferred = id;
-        $('runEngine').value = id;
+      if (p.ready && makeDefault) {
+        setDefault(id);
+        firstRun = false;
       }
       if ($('runEngine').value === id) modelPicker.reset(id);
       modelLabel();
+      if (id !== selected || !$('engineSettings').open) return;
+      fields();
       $('engineStatus').textContent = p.ready
-        ? '已保存，可使用此引擎。'
-        : '已保存，请补全程序或 API Key。';
-      if (onboarding && p.ready) {
-        firstRun = false;
-        $('engineSettings').close();
-      }
+        ? makeDefault
+          ? '已保存为新对话的默认引擎。'
+          : '已保存，可使用此引擎。'
+        : p.bundled ? '请填写 API Key。' : '已保存，请补全程序或 API Key。';
+      if (purpose === 'firstRun' && p.ready) $('engineSettings').close();
     } catch (err) {
       $('engineStatus').textContent = errorText(err);
     } finally {
@@ -212,8 +231,10 @@ const engineSettings = (() => {
     open,
     modelLabel,
     loadModels,
-    openFirstRun: () => (firstRun ? open(preferred, null, true) : undefined),
-    preferred: () => preferred,
+    openFirstRun: () =>
+      firstRun ? open(defaultEngine, null, 'firstRun') : undefined,
+    openDefault: () => open(defaultEngine, null, 'default'),
+    preferred: () => draftEngine || defaultEngine,
     ready: async (id, taskId) => {
       const profile = (await api.engineProfiles()).find((p) => p.id === id);
       return (
@@ -240,8 +261,9 @@ const deviceSettings = (() => {
     for (const group of groups) {
       const task = group.tasks.find((t) => t.id === taskId);
       if (task) {
-        $('machineSettings').close();
         $('remoteDialog').close();
+        $('machineSettings').close();
+        $('accountDialog').close();
         await showRemote(device, group, task);
         return true;
       }
@@ -314,12 +336,11 @@ const deviceSettings = (() => {
       }),
     );
   }
-  async function open() {
+  async function open(fromAccount = false) {
     const info = await api.deviceSettings();
+    if (fromAccount && !$('accountDialog').open) return;
     $('deviceUrl').value = info.url;
     $('deviceName').value = info.name;
-    $('acceptJobs').checked = info.accept;
-    $('shareLive').checked = info.live;
     $('deviceStatus').textContent = '';
     $('machineSettings').showModal();
     render(state);
@@ -355,8 +376,7 @@ const deviceSettings = (() => {
       report.desktop +
       ' · 数据库 v' +
       report.schema +
-      ' · ' +
-      (supported.length ? supported.join('、') : '目录尚未报告扩展能力') +
+      (supported.length ? ' · ' + supported.join('、') : '') +
       (engineReport.length ? ' · ' + engineReport.join(' · ') : '');
   }
   $('storageUsage').onclick = () =>
@@ -385,8 +405,6 @@ const deviceSettings = (() => {
       const settings = await api.saveDevice({
         name: $('deviceName').value,
         url: $('deviceUrl').value,
-        accept: $('acceptJobs').checked,
-        live: $('shareLive').checked,
       });
       machineBrowser.reset();
       await listTasks(task?.id || null);
@@ -420,10 +438,7 @@ const deviceSettings = (() => {
     draft = { device, existing, group, request: null };
     $('remoteTitle').textContent = existing ? '继续远程任务' : '新建远程任务';
     $('remoteDestination').textContent =
-      device.name +
-      (existing
-        ? ' · ' + existing.title
-        : ' · 项目任务使用目标机器当前分支创建工作树');
+      existing ? device.name + ' · ' + existing.title : device.name;
     $('remoteProject').replaceChildren(
       new Option('普通对话', ''),
       ...groups
@@ -515,5 +530,5 @@ const deviceSettings = (() => {
       $('remoteEngine').disabled = $('remoteProject').disabled = !!d.existing;
     }
   };
-  return { openRemote, render };
+  return { open, openRemote, render };
 })();

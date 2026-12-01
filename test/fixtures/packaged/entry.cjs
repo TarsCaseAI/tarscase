@@ -10,6 +10,11 @@ const file = (n) => path.join(root, n),
   mark = (name, value = '1') => fs.writeFileSync(file(name), value);
 const { Accounts } = require(path.join(src, 'accounts.cjs'));
 const { Workspace } = require(path.join(src, 'workspace.cjs'));
+require(path.join(src, 'acp-client.cjs')).modelCatalog = async () => ({
+  model: 'qa-base', effort: 'high', models: ['qa-base', 'qa-pro'].map(id => ({
+    id, name: id, efforts: ['low','high'], defaultEffort: 'high', fastTier: 'priority',
+  })),
+});
 Accounts.prototype.verify = async function () {};
 if (!process.send && role === 'B') {
   const { MachineClient } = require(path.join(src, 'machines.cjs'));
@@ -95,8 +100,13 @@ if (!process.send)
     }
     s.close();
   });
+let primaryWindow = null, copiedLink;
+if (process.send && role === 'A')
+  require('electron').clipboard.writeText = text => { copiedLink = text; };
 app.on('browser-window-created', (_, win) =>
   win.webContents.once('did-finish-load', async () => {
+    if (primaryWindow) return;
+    primaryWindow = win;
     const js = (code) => win.webContents.executeJavaScript(code);
     let phase = 'start';
     const wait = async (name, op) => {
@@ -113,16 +123,40 @@ app.on('browser-window-created', (_, win) =>
       await wait('workspace', () => js("!busy && !$('workspaceMain').hidden"));
       if (
         await js(
-          "!!document.querySelector('#firstEngineHint') && $('engineSettings').open",
+          "$('engineSettings')?.open && $('dismissEngine')?.textContent === '稍后配置'",
         )
       ) {
         const names = await js(
           "Array.from($('profileEngine').querySelectorAll('button'), b => b.textContent)",
         );
-        assert.deepEqual(names, ['Codex', 'Claude', 'DeepSeek']);
+        assert.deepEqual(names, ['Codex', 'Claude', 'DeepSeek', 'Kimi']);
+        await js("$('profileEngine').querySelector('[data-engine=kimi]').click()");
+        assert.ok(await js("$('kimiAccount').checkVisibility() && $('engineKey').checkVisibility() && !$('engineFile').checkVisibility()"));
+        await js("$('profileEngine').querySelector('[data-engine=deepseek]').click()");
+        assert.ok(await js("$('engineKey').checkVisibility() && !$('kimiAccount').checkVisibility() && !$('engineFile').checkVisibility()"));
         await js("$('dismissEngine').click()");
       }
-      await js("$('manageMachines').click()");
+      if (role === 'A') {
+        await js("$('accountMenu').click()");
+        assert.equal(await js("$('accountTitle').textContent"), '账号设置');
+        assert.match(await js("$('accountSummary').textContent"), /QA/);
+        assert.equal(await js("$('accountProvider').innerText"), 'GitHub 登录');
+        if (fs.existsSync(file('closed'))) {
+          assert.equal(await js("$('themeSelect').value"), 'dark');
+        } else {
+          await js(
+            "$('themeSelect').value='dark'; $('themeSelect').dispatchEvent(new Event('change'))",
+          );
+          await wait('saved theme', () =>
+            js("api.getTheme().then(theme => theme === 'dark')"),
+          );
+        }
+        await js("$('accountMachines').click()");
+      } else {
+        await js("$('machineMenuButton').click()");
+        assert.ok(await js("$('manageMachines').checkVisibility()"));
+        await js("$('manageMachines').click()");
+      }
       await wait('settings', () => js("$('machineSettings').open"));
       if (role === 'A' && fs.existsSync(file('closed'))) {
         await wait('receipt', async () => {
@@ -170,6 +204,25 @@ app.on('browser-window-created', (_, win) =>
           ),
         );
         assert.equal(fs.readFileSync(file('local-effects'), 'utf8'), '11');
+        await js("$('accountMenu').click(); $('accountEngine').click()");
+        await wait('default engine settings', () => js("$('engineSettings').open"));
+        await js(
+          "$('profileEngine').querySelector('[data-engine=deepseek]').click()",
+        );
+        await js(
+          "$('engineKey').value='qa-only'; $('saveEngine').click()",
+        );
+        await wait('saved default engine', () =>
+          js("api.initialEngine().then(e => e.preferred === 'deepseek')"),
+        );
+        assert.equal(await js("$('runEngine').value"), 'claude');
+        await js("$('dismissEngine').click()");
+        assert.equal(await js("$('accountDialog').open"), true);
+        assert.match(await js("$('accountEngine').innerText"), /DeepSeek/);
+        await js("$('closeAccount').click(); $('newTask').click()");
+        await wait('new chat uses default', () =>
+          js("!task && $('runEngine').value === 'deepseek'"),
+        );
         phase = 'packaged Git worker';
         assert.equal(typeof (await js('api.storageUsage()')).trees, 'number');
         const gitTask = await js(
@@ -190,20 +243,117 @@ app.on('browser-window-created', (_, win) =>
           fs.readFileSync(file('git-project/test.txt'), 'utf8'),
           'reviewed',
         );
+        phase = 'sidebar menus';
+        await js('listTasks(null, ' + JSON.stringify(gitTask.project) + ')');
+        const context = selector => js(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(
+          new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 180 }));
+          [...$('sidebarMenu').querySelectorAll('button')].map(b => b.textContent)`);
+        const choose = label => js(`[...$('sidebarMenu').querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(label)}).click()`);
+        const rename = async (selector, label, name) => {
+          await context(selector);
+          await choose(label);
+          await wait(label, () => js("$('renameDialog').open"));
+          await js(`$('newTitle').value=${JSON.stringify(name)}; $('renameForm').requestSubmit()`);
+          await wait('saved ' + name, () => js("!$('renameDialog').open && !$('renameForm').querySelector('.primary').disabled"));
+        };
+        assert.deepEqual(await context('#machineName'), ['重命名机器']);
+        await rename('#machineName', '重命名机器', 'QA 工作站');
+        assert.equal(await js("$('composerMachine').textContent"), 'QA 工作站');
+        assert.deepEqual(await context('#projects .project-row'), ['编辑项目…','项目设置','在文件管理器中显示','归档所有对话','移除项目']);
+        await rename('#projects .project-row', '编辑项目…', 'QA 项目');
+        assert.equal(await js("document.querySelector('#projects .folder-toggle').textContent"), 'QA 项目');
+        await context('#projects .project-row');
+        await choose('项目设置');
+        await wait('project settings', () => js("$('renameDialog').open && !$('settingsBranchField').hidden"));
+        await js("$('settingsBranch').value='main'; $('renameForm').requestSubmit()");
+        await wait('saved branch', () => js("!$('renameDialog').open && !$('renameForm').querySelector('.primary').disabled"));
+        const taskRow = '#projects .nav-task';
+        assert.deepEqual(await context(taskRow), ['置顶','标记为未读','重命名','复制会话链接','在新窗口中打开对话','归档会话']);
+        await choose('置顶');
+        await wait('pinned', () => js("!!document.querySelector('#projects .nav-task.pinned') && !busy"));
+        await context(taskRow);
+        await choose('标记为未读');
+        await wait('unread', () => js("!!document.querySelector('#projects .nav-task.unread') && !busy"));
+        await context(taskRow);
+        await choose('复制会话链接');
+        await wait('copied link', () => copiedLink?.includes(gitTask.id));
+        await wait('ready for window', () => js('!busy'));
+        await context(taskRow);
+        await choose('在新窗口中打开对话');
+        let other;
+        await wait('same task in a separate window', async () => {
+          other = require('electron').BrowserWindow.getAllWindows().find(w => w !== win);
+          return other && await other.webContents.executeJavaScript("typeof task !== 'undefined' && !busy && task?.id").catch(() => false) === gitTask.id;
+        });
+        assert.equal(await js('task?.id || null'), null);
+        other.close();
+        await wait('original window remains open', () => require('electron').BrowserWindow.getAllWindows().length === 1);
+        const launcher = require('node:child_process').spawn(process.execPath, [app.getAppPath(), copiedLink], {
+          stdio: 'ignore', windowsHide: true,
+        });
+        await wait('opened copied link', async () => {
+          const target = require('electron').BrowserWindow.getAllWindows().find(w => w !== win);
+          if (!target) return false;
+          const opened = await target.webContents.executeJavaScript("typeof task !== 'undefined' && !busy && task?.id").catch(() => false);
+          if (opened !== gitTask.id) return false;
+          target.close();
+          return true;
+        });
+        await wait('link launcher exited', () => launcher.exitCode !== null);
+        for (const [entry, model] of [['.project-compose[title]', 'qa-pro'], ['#newTask', 'qa-base']]) {
+          const isProject = entry !== '#newTask';
+          await js(`document.querySelector(${JSON.stringify(entry)}).click()`);
+          await wait('new conversation', () => js(`!busy && !task && !!project === ${isProject}`));
+          await js("$('modelSwitch').click(); $('runEngine').value='claude'; $('runEngine').dispatchEvent(new Event('change'))");
+          assert.ok(await js("!$('chooseModel').disabled && !$('runEngine').disabled"));
+          await js("$('chooseModel').click()");
+          await wait('model choices', () => js("!$('modelChoices').hidden && $('modelList').children.length === 2"));
+          await js(`[...$('modelList').children].find(b => b.textContent === ${JSON.stringify(model)}).click()`);
+          await js("$('prompt').value='model binding check'; controls(); $('composer').requestSubmit()");
+          await wait('first message finished', () => js(`!busy && task?.lastModel === ${JSON.stringify(model)} && api.output(task.id).then(o => o.run?.state === 'done')`));
+          const original = await js('api.output(task.id).then(o => ({ task: task.id, thread: o.run.thread, reply: o.run.reply }))');
+          assert.ok(original.thread);
+          assert.ok(original.reply.endsWith(model));
+          await js("$('modelSwitch').click()");
+          assert.ok(await js("!$('chooseModel').disabled && $('runEngine').disabled && $('modelChoices').hidden"));
+          assert.equal(await js("$('selectedModel').textContent"), model);
+          const nextModel = model === 'qa-pro' ? 'qa-base' : 'qa-pro';
+          await js("$('chooseModel').click()");
+          await js(`[...$('modelList').children].find(b => b.textContent === ${JSON.stringify(nextModel)}).click()`);
+          await js("outputCursor = null; refreshOutput()");
+          await js("$('modelSwitch').click()");
+          assert.equal(await js("$('selectedModel').textContent"), nextModel);
+          await js("[...$('effortLevels').children].find(b => b.textContent==='Low').click(); $('modelPopover').hidePopover()");
+          await js("$('prompt').value='follow-up'; controls(); $('composer').requestSubmit()");
+          await wait('new model ran in the original thread', () => js(`!busy && api.output(task.id).then(o =>
+            o.run?.state === 'done' && o.run.reply.endsWith(${JSON.stringify(nextModel)}) &&
+            o.modelOptions.effort === 'low' && task.id === ${JSON.stringify(original.task)} &&
+            o.run.thread === ${JSON.stringify(original.thread)})`));
+        }
+        await js("$('accountMenu').click(); $('logout').click()");
+        await wait('signed out', () =>
+          js("!!$('githubLogin') && $('githubLogin').checkVisibility() && $('themeSelect').value === 'dark'").catch(() => false),
+        );
         mark(
           'verified',
-          'Remote and local lost replies recovered. Explicit repeat ran twice. Packaged Git review and merge verified.',
+          'Verified agent locking and in-thread model switches for project and ordinary chats. Sidebar actions, deep links, retries, Git review and merge passed.',
         );
         win.close();
         return;
+      }
+      if (role === 'B' && process.env.TARSCASE_PEER_ASAR) {
+        await js("if ($('acceptJobs')) $('acceptJobs').checked = true");
+      } else {
+        assert.equal(
+          await js("$('machineForm').querySelectorAll('input[type=checkbox]').length"),
+          0,
+        );
       }
       await js(
         "$('deviceName').value=" +
           JSON.stringify(role) +
           "; $('deviceUrl').value=" +
           JSON.stringify(process.env.QA_URL) +
-          "; $('acceptJobs').checked=" +
-          String(role === 'B') +
           "; $('saveDevice').click()",
       );
       await wait('saved', () =>

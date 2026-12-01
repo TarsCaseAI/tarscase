@@ -6,7 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const deviceId = /^[0-9a-f]{64}$/;
-const engineNames = ['codex', 'claude', 'deepseek'];
+const engineNames = ['codex', 'claude', 'deepseek', 'kimi'];
 function engine(value) {
   if (!engineNames.includes(value)) reject(400, '无效的引擎。');
   return value;
@@ -177,6 +177,8 @@ function createDirectory({
     db.exec(
       "ALTER TABLE machines ADD COLUMN engines TEXT NOT NULL DEFAULT '[]'",
     );
+  if (!db.prepare('PRAGMA table_info(machines)').all().some(c => c.name === 'display_name'))
+    db.exec('ALTER TABLE machines ADD COLUMN display_name TEXT');
   db.prepare("INSERT OR IGNORE INTO metadata VALUES('registry',?)").run(
     randomUUID(),
   );
@@ -289,6 +291,7 @@ function createDirectory({
           'history-check',
           'approval-receipts',
           'device-revoke',
+          'device-rename',
           'delivery-grants',
           'diagnostics',
           'history-paging',
@@ -308,6 +311,14 @@ function createDirectory({
         reject(401, '同步会话已结束。');
     };
     const revoke = url.pathname.match(/^\/v1\/machines\/([0-9a-f]{64})$/);
+    if (req.method === 'PATCH' && revoke) {
+      const name = string((await body(req)).name, 100).trim();
+      checkSession();
+      if (!name) reject(400, '请填写设备名称。');
+      machine(owner, revoke[1]);
+      db.prepare('UPDATE machines SET display_name=? WHERE owner=? AND id=?').run(name, owner, revoke[1]);
+      return { name };
+    }
     if (req.method === 'DELETE' && revoke) {
       const target = revoke[1];
       if (target === local) reject(400, '请从另一台设备撤销授权。');
@@ -591,6 +602,8 @@ function createDirectory({
           `INSERT INTO machines(owner,id,name,seen,active,catalog,engines) VALUES(?,?,?,?,1,COALESCE(?,'[]'),?) ON CONFLICT(owner,id) DO UPDATE SET
           name=excluded.name,seen=excluded.seen,active=1,engines=excluded.engines,catalog=COALESCE(?,machines.catalog)`,
         ).run(owner, local, name, now(), tree, JSON.stringify(engines), tree);
+        if (data.rename === true && name.trim() && name.length <= 100)
+          db.prepare('UPDATE machines SET display_name=? WHERE owner=? AND id=?').run(name.trim(), owner, local);
         if (!engines.length)
           db.prepare(
             "UPDATE jobs SET state='failed',detail='目标设备已关闭远程执行。',payload=NULL WHERE owner=? AND target=? AND state='waiting'",
@@ -640,7 +653,7 @@ function createDirectory({
           .all(owner, local),
         devices: db
           .prepare(
-            'SELECT id,name,seen,active,engines FROM machines WHERE owner=? ORDER BY name,id',
+            'SELECT id,COALESCE(display_name,name) AS name,seen,active,engines FROM machines WHERE owner=? ORDER BY name,id',
           )
           .all(owner)
           .map((m) => ({

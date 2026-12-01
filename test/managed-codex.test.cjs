@@ -6,6 +6,28 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { runtime, modeFor } = require('../src/managed-codex.cjs');
 
+test('instant model display uses the task-bound Codex configuration', (t) => {
+  const { modelPreview } = require('../src/engines.cjs');
+  const { randomUUID } = require('node:crypto');
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'tarscase-model-preview-'));
+  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  const active = randomUUID(), bound = randomUUID();
+  const settings = new Map([['codex.activeProfile', active]]);
+  const store = { data, getSetting: (key) => settings.get(key), task: () => ({ codex_profile: bound }) };
+  for (const [id, config] of [
+    [active, 'model = "a"\nmodel_reasoning_effort = "medium"'],
+    [bound, 'profile = "work"\n[profiles.work]\nmodel = "b"\nmodel_reasoning_effort = "high"'],
+  ]) {
+    const home = path.join(data, 'codex-profiles', id);
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(path.join(home, 'config.toml'), config);
+  }
+  assert.deepEqual(modelPreview(store, 'codex'), { model: 'a', effort: 'medium' });
+  assert.deepEqual(modelPreview(store, 'codex', 'task'), { model: 'b', effort: 'high' });
+  settings.set('engine.codex', JSON.stringify({ model: 'override' }));
+  assert.deepEqual(modelPreview(store, 'codex', 'task'), { model: 'override', effort: 'high' });
+});
+
 test('only a fresh account needs initial model setup and an explicit default wins over history', (t) => {
   const { Workspace } = require('../src/workspace.cjs');
   const { Runner } = require('../src/runner.cjs');

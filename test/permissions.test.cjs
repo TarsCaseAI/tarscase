@@ -37,19 +37,22 @@ test('Codex pauses for a decision and applies the queued mode on resume', async 
       send({ method: 'item/completed', params: { threadId: thread.id, item: { type: 'agentMessage', id: 'answer', text } } });
       send({ method: 'turn/completed', params: { threadId: thread.id, turn: { status: 'completed' } } });
     };
-    let mode;
+    let mode, threadMethod;
     require('node:readline').createInterface({input: process.stdin}).on('line', (line) => {
       const { id, method, params, result } = JSON.parse(line);
       if (method === 'initialize') return send({ id, result: {} });
       if (method === 'initialized') return;
       if (method === 'thread/start' || method === 'thread/resume') {
+        threadMethod = method;
         mode = [params.approvalPolicy, params.approvalsReviewer, params.sandbox].join('/');
         if (method === 'thread/resume') assert.equal(params.threadId, thread.id);
         const type = { 'danger-full-access': 'dangerFullAccess', 'read-only': 'readOnly' }[params.sandbox];
-        return send({ id, result: { thread, approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer, sandbox: {type} } });
+        return send({ id, result: { thread, model: params.model || 'model-one', approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer, sandbox: {type} } });
       }
       if (method === 'turn/start') {
         if (params.input[0].text === 'second') {
+          assert.equal(threadMethod, 'thread/resume');
+          assert.equal(params.threadId, thread.id);
           assert.equal(params.model, 'model-two');
           assert.equal(params.effort, 'xhigh');
           assert.equal(params.serviceTier, 'priority');
@@ -80,6 +83,7 @@ test('Codex pauses for a decision and applies the queued mode on resume', async 
   runner.submit(task, 'third', [], randomUUID(), 'auto');
   const approval = await until(() => runner.output(task).approval);
   assert.match(approval.detail, /git status/);
+  assert.equal(runner.output(task).lastModel, 'model-two');
   assert.equal(runner.timeline(task)[0].tools[0].approval, 'waiting');
   assert.throws(() =>
     runner.answerApproval(
@@ -104,6 +108,9 @@ test('Codex pauses for a decision and applies the queued mode on resume', async 
     ],
   );
   const tools = runner.timeline(task).at(-1).tools;
+  const runs = store.db.prepare('SELECT thread,model_options FROM runs WHERE task=? ORDER BY rowid').all(task);
+  assert.equal(new Set(runs.map(row => row.thread)).size, 1);
+  assert.deepEqual(runs.map(row => JSON.parse(row.model_options).model), ['model-one', 'model-two', 'model-two']);
   assert.deepEqual(
     tools.map((x) => [x.title, x.status, x.approval]),
     [['git status', 'failed', 'denied']],

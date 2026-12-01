@@ -185,6 +185,11 @@ test('two installations browse the same account, including offline history, whil
   const a = await machine('desk', 'alice', true),
     b = await machine('laptop', 'alice');
   assert.equal(b.state().devices.length, 2);
+  await b.renameDevice(a.id, '工作站');
+  await a.sync();
+  assert.equal(a.store.navigation().machineName, '工作站');
+  await a.sync();
+  assert.equal(a.state().devices.find(d => d.id === a.id).name, '工作站');
   const catalog = await b.catalog(a.id);
   assert.equal(catalog[0].name, 'example');
   assert.equal(catalog[0].tasks[0].title, '设计笔记');
@@ -206,6 +211,7 @@ test('two installations browse the same account, including offline history, whil
   const stranger = await machine('desk', 'bob');
   assert.equal(stranger.state().devices.length, 1);
   await assert.rejects(stranger.catalog(a.id));
+  await assert.rejects(stranger.read('/v1/machines/' + a.id, 'PATCH', { name: 'other' }));
   await assert.rejects(stranger.turns(a.id, task));
   now += 90000;
   await b.sync();

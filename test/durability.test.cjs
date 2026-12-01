@@ -336,7 +336,7 @@ test('restore an independent workspace with refs, staged and unstaged files, pri
     )
     .run(run, task.id, 'secret prompt');
   store.db
-    .prepare('INSERT INTO run_changes VALUES(?,?,?)')
+    .prepare('INSERT INTO run_changes(run,path,patch) VALUES(?,?,?)')
     .run(run, 'private-path', 'private patch');
   store.setSetting('workspace.owner', 'github:123');
   store.setSetting('machine.url', 'https://directory.example.invalid');

@@ -116,7 +116,7 @@ class InteractiveRun {
       )
         throw Error('当前 Codex 配置不支持所选权限模式。');
       this.threadId = result.thread.id;
-      this.record({ type: 'thread.started', thread_id: this.threadId });
+      this.record({ type: 'thread.started', thread_id: this.threadId, ...(result.model && { model: result.model }) });
       this.send({
         id: 3,
         method: 'turn/start',
@@ -177,6 +177,7 @@ class InteractiveRun {
     }
   }
   claude(event) {
+    if (event.type === 'system' && event.subtype === 'init') this.record(event);
     if (['assistant', 'user', 'tool_progress'].includes(event.type))
       this.record(event);
     if (event.type === 'control_cancel_request') {

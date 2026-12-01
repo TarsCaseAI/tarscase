@@ -50,6 +50,7 @@ const machineBrowser = (() => {
         draw();
       });
       title.className = 'remote-machine';
+      sidebarMenu.attach(title, () => sidebarMenu.machine(device));
       title.setAttribute('aria-expanded', String(show));
       title.append(node('span', device.name), node('small', presence(device)));
       title.title =
@@ -80,22 +81,26 @@ const machineBrowser = (() => {
         if ((archive || !match) && !tasks.length) continue;
         const key = device.id + '/' + project.id,
           open = folders.has(key) || !!query;
-        const folder = actionButton(
-          (open ? '▾  ' : '▸  ') + project.name,
-          () => {
-            toggle(folders, key);
-            draw();
-          },
-        );
-        folder.className = 'remote-folder';
-        folder.setAttribute('aria-expanded', String(open));
-        section.append(folder);
+        const row = node('div', '');
+        row.className = 'project-row';
+        row.append(projectFolderButton(project.name, open, () => {
+          toggle(folders, key);
+          draw();
+        }));
+        sidebarMenu.attach(row, () => {
+          const entries = [['刷新项目', 'refresh', () => load(device.id)]];
+          if (device.online && device.engines?.length)
+            entries.unshift(['在此项目新建任务', 'compose', () => deviceSettings.openRemote(device, project)]);
+          return entries;
+        });
+        section.append(row);
         if (open)
           for (const task of tasks) {
             const b = actionButton(task.title, () =>
               action(() => showRemote(device, project, task)),
             );
             b.className = 'nav-task';
+            sidebarMenu.attach(b, () => sidebarMenu.conversation(task, device.id));
             if (remoteView?.device === device.id && remoteView.task === task.id)
               b.setAttribute('aria-current', 'page');
             section.append(b);
@@ -105,22 +110,19 @@ const machineBrowser = (() => {
     });
     $('remoteMachines').replaceChildren(...sections);
   }
-  async function refresh(manual = false, initial = false) {
+  async function refresh(sync = false) {
     if ($('workspaceMain').hidden) return;
     const version = ++request;
     try {
-      const state = await api.machineDirectory(manual || initial);
+      const state = await api.machineDirectory(sync);
       if (version !== request) return;
       devices = state.devices.filter((d) => d.id !== state.localId);
       deviceSettings.render(state);
-      const info =
-        state.error ||
-        (!state.configured
-          ? '本机模式。连接同一设备目录后，可浏览此账号的其他机器。'
-          : '同账号设备 · ' + state.devices.length + ' 台');
-      $('syncInfo').textContent = info;
-      $('machineNotice').hidden = !(manual || state.error);
-      $('machineNotice').textContent = info;
+      $('syncInfo').textContent = state.error
+        ? '连接异常'
+        : state.configured ? state.devices.length + ' 台' : '';
+      $('machineNotice').hidden = !state.error;
+      $('machineNotice').textContent = state.error || '';
       draw();
       if (
         !remoteView &&
@@ -139,6 +141,7 @@ const machineBrowser = (() => {
       }
     } catch (e) {
       if (version === request) {
+        $('syncInfo').textContent = '连接异常';
         $('machineNotice').hidden = false;
         $('machineNotice').textContent = errorText(e);
       }
@@ -154,7 +157,7 @@ const machineBrowser = (() => {
   window.addEventListener(
     'workspaceOpened',
     () => {
-      refresh(false, true);
+      refresh(true);
       const wake = () => {
         if (!document.hidden)
           refresh(true).then(() => remoteActivity.refresh());
@@ -174,11 +177,7 @@ const machineBrowser = (() => {
       device.engines?.includes(remoteTask.engine || 'codex') &&
       !remoteTask.archived &&
       ['open', 'review'].includes(remoteTask.state);
-    $('target').textContent =
-      (device?.name || '远端机器') +
-      ' / ' +
-      group.name +
-      (can ? ' · 可远程续聊' : '');
+    $('target').textContent = (device?.name || '远端机器') + ' / ' + group.name;
     $('remoteContinue').hidden = !can;
     $('remoteContinue').onclick = () =>
       action(() => deviceSettings.openRemote(device, group, remoteTask));
