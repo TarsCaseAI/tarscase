@@ -33,7 +33,7 @@ async function extract(installer, dest) {
   fs.unlinkSync(archive);
   return path.join(dest, 'resources', 'app.asar');
 }
-(async () => {
+async function verifyInstaller() {
   try {
     const installer =
       'tarscase-' + require('../package.json').version + '-x64-setup.exe';
@@ -78,10 +78,14 @@ async function extract(installer, dest) {
       ],
       { ...env, TARSCASE_TEST_PREVIOUS_ASAR: saved },
     );
+  } catch (error) {
+    reportFailure(error);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
   }
-})().catch((e) => {
-  console.error(e);
+}
+function reportFailure(error) {
+  console.error(error);
   process.exitCode = 1;
-});
+}
+verifyInstaller().catch(reportFailure);

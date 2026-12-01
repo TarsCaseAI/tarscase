@@ -22,6 +22,20 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm ci --prefix server
+      - name: Configure published device directory
+        if: ${{ vars.TARSCASE_SYNC_URL != '' }}
+        shell: pwsh
+        env:
+          DIRECTORY_URL: ${{ vars.TARSCASE_SYNC_URL }}
+        run: |
+          $address = [uri]$env:DIRECTORY_URL
+          if (!$address.IsAbsoluteUri -or $address.Scheme -ne 'https' -or $address.IsLoopback -or $address.UserInfo -or $address.Query -or $address.Fragment) {
+            throw 'Expected a public HTTPS directory URL.'
+          }
+          $base = $address.AbsoluteUri.TrimEnd('/')
+          $info = Invoke-RestMethod -Uri "$base/v1/info" -MaximumRedirection 0 -TimeoutSec 15
+          if ($info.service -cne 'tarscase-machine-directory' -or $info.protocol -ne 1) { throw 'Unexpected directory service.' }
+          npm pkg set "tarscaseSyncUrl=$base"
       - name: Find the previous Windows installer
         shell: pwsh
         env:

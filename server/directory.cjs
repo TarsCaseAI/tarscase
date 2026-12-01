@@ -273,6 +273,8 @@ function createDirectory({
   }
   async function route(req) {
     const url = new URL(req.url, 'http://localhost');
+    if (req.method === 'GET' && url.pathname === '/v1/info')
+      return { service: 'tarscase-machine-directory', protocol: 1 };
     if (req.method === 'POST' && url.pathname === '/v1/session') {
       const data = await body(req);
       if (!deviceId.test(string(data.key, 64))) reject(400, '无效的设备密钥。');
@@ -697,9 +699,12 @@ function createDirectory({
       session.gitReads = data.gitReads === true;
       const queries = [];
       if (session.gitReads) {
+        const syncId = typeof data.syncId === 'string' && uuid.test(data.syncId) ? data.syncId : null;
         for (const [ticket, read] of gitReads) {
-          if (read.owner !== owner || read.target !== local || read.offered) continue;
-          read.offered = true;
+          if (read.owner !== owner || read.target !== local) continue;
+          // Replay the same heartbeat's offers when its HTTP response was lost.
+          if (read.offered && read.offered !== syncId) continue;
+          read.offered = syncId || true;
           queries.push({ ticket, query: read.query });
         }
       }

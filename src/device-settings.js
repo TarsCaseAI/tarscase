@@ -342,7 +342,19 @@ const deviceSettings = (() => {
   async function open(fromAccount = false) {
     const info = await api.deviceSettings();
     if (fromAccount && !$('accountDialog').open) return;
-    $('deviceUrl').value = info.url;
+    $('enableDeviceSync').checked = !!info.url;
+    $('deviceUrl').value = info.customUrl;
+    $('customDirectory').open = !!$('deviceUrl').value;
+    $('directoryHint').textContent = info.defaultUrl
+      ? '留空使用默认目录 ' + info.defaultUrl : '此安装包使用自建目录，两台机器需填写同一地址。';
+    function syncFields() {
+      const enabled = $('enableDeviceSync').checked;
+      $('deviceUrl').disabled = !enabled;
+      $('deviceUrl').required = enabled && !info.defaultUrl;
+      if ($('deviceUrl').required) $('customDirectory').open = true;
+    }
+    $('enableDeviceSync').onchange = syncFields;
+    syncFields();
     $('deviceName').value = info.name;
     $('deviceStatus').textContent = '';
     $('machineSettings').showModal();
@@ -418,6 +430,7 @@ const deviceSettings = (() => {
       const settings = await api.saveDevice({
         name: $('deviceName').value,
         url: $('deviceUrl').value,
+        enabled: $('enableDeviceSync').checked,
       });
       machineBrowser.reset();
       await listTasks(task?.id || null);

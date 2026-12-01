@@ -79,6 +79,26 @@ test('remote Git reads the selected worktree on demand and isolates owners and v
   await desk.answerGitRead(pending);
   assert.ok((await snapshot).files[0].staged);
   await assert.rejects(desk.read(reply, 'POST', { result: {} }), { status: 404 });
+  const realFetch = globalThis.fetch;
+  let dropped = false;
+  const network = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const response = await realFetch(url, options);
+    if (!dropped && String(url).endsWith('/v1/sync') && (await response.clone().json()).gitReads?.length) {
+      dropped = true;
+      await response.arrayBuffer();
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket closed'), { code: 'UND_ERR_SOCKET' }) });
+    }
+    return response;
+  });
+  try {
+    const read = laptop.remoteGit(desk.id, { op: 'status', scope });
+    read.catch(() => {}); // The request can outlive a failing heartbeat assertion.
+    for (let n = 0; n < 20 && !dropped; n++) await desk.sync();
+    assert.equal(dropped, true);
+    assert.ok((await read).files[0].staged, 'a lost heartbeat response preserves an outstanding Git read');
+  } finally {
+    network.mock.restore();
+  }
   await desk.request('/v1/sync', 'POST', { name: desk.name, turns: [] });
   await assert.rejects(laptop.remoteGit(desk.id, { op: 'status', scope }), /更新执行机器/);
   await desk.disconnect();

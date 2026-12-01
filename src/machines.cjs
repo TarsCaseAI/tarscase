@@ -172,6 +172,7 @@ class MachineClient {
         const retryable =
           method === 'GET' ||
           route === '/v1/session' ||
+          route === '/v1/sync' ||
           route === '/v1/history/check' ||
           /^\/v1\/jobs\/[a-f0-9-]+$/.test(route);
         if (
@@ -428,6 +429,7 @@ class MachineClient {
       turns = this.batch(this.destination);
       const data = {
         name: this.name,
+        syncId: randomUUID(),
         gitReads: this.capabilities.includes('remote-git'),
         rename: this.store.getSetting('machine.pendingName') === this.name,
         confirmWaiting: this.capabilities.includes('delivery-grants')

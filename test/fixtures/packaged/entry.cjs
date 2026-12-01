@@ -6,6 +6,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const src = process.env.QA_SRC,
   root = process.env.QA_ROOT,
   role = process.env.QA_ROLE;
+const legacyPeer = role === 'B' && !!process.env.TARSCASE_PEER_ASAR;
 const file = (n) => path.join(root, n),
   mark = (name, value = '1') => fs.writeFileSync(file(name), value);
 const { Accounts } = require(path.join(src, 'accounts.cjs'));
@@ -160,11 +161,14 @@ app.on('browser-window-created', (_, win) =>
         const names = await js(
           "Array.from($('profileEngine').querySelectorAll('button'), b => b.textContent)",
         );
-        assert.deepEqual(names, ['Codex', 'Claude', 'DeepSeek', 'Kimi']);
-        await js("$('profileEngine').querySelector('[data-engine=kimi]').click()");
-        assert.ok(await js("$('kimiAccount').checkVisibility() && $('engineKey').checkVisibility() && !$('engineFile').checkVisibility()"));
-        await js("$('profileEngine').querySelector('[data-engine=deepseek]').click()");
-        assert.ok(await js("$('engineKey').checkVisibility() && !$('kimiAccount').checkVisibility() && !$('engineFile').checkVisibility()"));
+        if (legacyPeer) assert.ok(names.includes('Claude'));
+        else {
+          assert.deepEqual(names, ['Codex', 'Claude', 'DeepSeek', 'Kimi']);
+          await js("$('profileEngine').querySelector('[data-engine=kimi]').click()");
+          assert.ok(await js("$('kimiAccount').checkVisibility() && $('engineKey').checkVisibility() && !$('engineFile').checkVisibility()"));
+          await js("$('profileEngine').querySelector('[data-engine=deepseek]').click()");
+          assert.ok(await js("$('engineKey').checkVisibility() && !$('kimiAccount').checkVisibility() && !$('engineFile').checkVisibility()"));
+        }
         await js("$('dismissEngine').click()");
       }
       if (role === 'A') {
@@ -205,7 +209,7 @@ app.on('browser-window-created', (_, win) =>
         }
         await js("$('accountMachines').click()");
       } else {
-        await js("$('machineMenuButton').click()");
+        await js("$('machineMenuButton')?.click()");
         assert.ok(await js("$('manageMachines').checkVisibility()"));
         await js("$('manageMachines').click()");
       }
@@ -422,19 +426,18 @@ app.on('browser-window-created', (_, win) =>
         app.quit();
         return;
       }
-      if (role === 'B' && process.env.TARSCASE_PEER_ASAR) {
+      if (legacyPeer) {
         await js("if ($('acceptJobs')) $('acceptJobs').checked = true");
       } else {
-        assert.equal(
-          await js("$('machineForm').querySelectorAll('input[type=checkbox]').length"),
-          0,
-        );
+        assert.ok(await js("!$('enableDeviceSync')?.checked && api.machineDirectory().then(s=>!s.configured)"),
+          'a new account stays local until the user enables discovery');
+        await js("$('enableDeviceSync').click()");
+        assert.ok(await js("!$('customDirectory').open && !$('deviceUrl').value"), 'the bundled directory requires no URL entry');
       }
       await js(
         "$('deviceName').value=" +
           JSON.stringify(role) +
-          "; $('deviceUrl').value=" +
-          JSON.stringify(process.env.QA_URL) +
+          (legacyPeer ? "; $('deviceUrl').value=" + JSON.stringify(process.env.QA_URL) : '') +
           "; $('saveDevice').click()",
       );
       await wait('saved', () =>
@@ -447,11 +450,15 @@ app.on('browser-window-created', (_, win) =>
         mark('ready');
         if (!process.env.TARSCASE_PEER_ASAR) {
           await wait('offline requested', () => fs.existsSync(file('request-offline')));
-          await js("$('deviceUrl').value=''; $('saveDevice').click()");
+          const originalDevice = await js('api.machineDirectory().then(s => s.localId)');
+          await js("$('enableDeviceSync').click(); $('saveDevice').click()");
           await wait('disconnected', () => js("$('deviceStatus').textContent.includes('仅本机')"));
           await wait('online requested', () => fs.existsSync(file('request-online')));
-          await js("$('deviceUrl').value=" + JSON.stringify(process.env.QA_URL) + "; $('saveDevice').click()");
+          await js("$('enableDeviceSync').click(); $('customDirectory').open=true; $('deviceUrl').value=" +
+            JSON.stringify(process.env.QA_URL + '/') + "; $('saveDevice').click()");
           await wait('reconnected', () => js("$('deviceStatus').textContent.includes('已连接')"));
+          assert.equal(await js('api.deviceSettings().then(s => s.customUrl)'), process.env.QA_URL);
+          assert.equal(await js('api.machineDirectory().then(s => s.localId)'), originalDevice);
         }
         await wait('remote run verified', () =>
           fs.existsSync(file('verified')),

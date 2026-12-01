@@ -635,15 +635,13 @@
         <label
           >本机名称<input id="deviceName" required maxlength="100"
         /></label>
-        <label
-          >设备目录地址（可选）<input
-            id="deviceUrl"
-            type="url"
-            placeholder="https://sync.example.com"
-        /></label>
-        <p>
-          目录服务可读取对话和批准详情。同账号设备可发起任务、查看进展和处理批准。
-        </p>
+        <label class="check"><input id="enableDeviceSync" type="checkbox" aria-describedby="syncDisclosure" />开启多机同步</label>
+        <p id="syncDisclosure">开启后，同账号设备可看到项目和对话、发起任务和处理批准。设备目录会保存同步的对话，并按需转发 Git 差异。</p>
+        <details id="customDirectory">
+          <summary>高级设置</summary>
+          <label>自建设备目录地址<input id="deviceUrl" type="url" aria-describedby="directoryHint" /></label>
+          <small id="directoryHint"></small>
+        </details>
         <p id="deviceStatus" role="status"></p>
         <button id="saveDevice" class="primary">保存连接设置</button>
       </form>

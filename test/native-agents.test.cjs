@@ -68,7 +68,7 @@ for (const engine of ['deepseek', 'kimi']) {
       server.closeAllConnections();
       server.close();
       store.close();
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
     });
     if (engine === 'deepseek')
       store.db.prepare("INSERT INTO runs(id,task,prompt,reply,state,started,thread) VALUES(?,?,?,?,'done',1,?)")

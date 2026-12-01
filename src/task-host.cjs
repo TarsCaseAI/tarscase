@@ -33,8 +33,11 @@ let accounts,
 const defaultSyncUrl =
   process.env.TARSCASE_SYNC_URL || require('../package.json').tarscaseSyncUrl;
 function deviceSettings(store) {
+  const url = store.getSetting('machine.url') || '';
   return {
-    url: store.getSetting('machine.url') ?? defaultSyncUrl ?? '',
+    url,
+    defaultUrl: defaultSyncUrl || '',
+    customUrl: store.getSetting('machine.customUrl') ?? (url !== defaultSyncUrl ? url : ''),
     name: store.getSetting('machine.name') || os.hostname(),
   };
 }
@@ -56,16 +59,11 @@ function updateMachines(force = false) {
     const settings = deviceSettings(store);
     if (!settings.url) return;
     const address = endpoint(settings.url);
-    const keyName =
-      defaultSyncUrl && address === endpoint(defaultSyncUrl)
-        ? 'machine.key'
-        : 'machine.key.' +
-          createHash('sha256')
-            .update(owner + '|' + address)
-            .digest('hex');
+    const keyName = 'machine.key.' + createHash('sha256').update(owner + '|' + address).digest('hex');
     let key = accounts.read(keyName);
     if (!key) {
-      key = randomBytes(32).toString('hex');
+      const legacy = defaultSyncUrl && address === endpoint(defaultSyncUrl) && accounts.read('machine.key');
+      key = legacy || randomBytes(32).toString('hex');
       hostStore.setSetting(keyName, accounts.seal(key));
     }
     machines = new MachineClient({
@@ -404,14 +402,23 @@ else {
       }
     });
     bind('saveDevice', async ({ store }, input) => {
-      const url = input.url.trim() ? endpoint(input.url.trim()) : '';
+      // Older desktops supplied only url. An empty value explicitly disconnected.
+      const previous = deviceSettings(store);
+      const address = input.url.trim();
+      const enabled = input.enabled ?? !!address;
+      if (typeof enabled !== 'boolean') throw Error('无效的同步设置。');
+      let customUrl = previous.customUrl;
+      if (enabled) customUrl = address ? endpoint(address) : '';
+      const url = enabled ? customUrl || (defaultSyncUrl && endpoint(defaultSyncUrl)) : '';
+      if (enabled && !url) throw Error('请填写设备目录地址。');
       const name = input.name.trim();
       if (!name || name.length > 100)
         throw Error('请填写有效的设备名称。');
       store.db.exec('BEGIN IMMEDIATE');
       try {
         store.setSetting('machine.url', url);
-        if (deviceSettings(store).name !== name) store.setSetting('machine.pendingName', name);
+        store.setSetting('machine.customUrl', customUrl);
+        if (previous.name !== name) store.setSetting('machine.pendingName', name);
         store.setSetting('machine.name', name);
         store.db.exec('COMMIT');
       } catch (e) {

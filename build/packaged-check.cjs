@@ -34,6 +34,7 @@ const service = require(
         'src',
       ),
       QA_URL: 'http://127.0.0.1:' + service.address().port,
+      TARSCASE_SYNC_URL: role === 'B' && process.env.TARSCASE_PEER_ASAR ? '' : 'http://127.0.0.1:' + service.address().port,
       TARSCASE_PROFILE: marker('profile-' + role),
     };
     delete env.ELECTRON_RUN_AS_NODE;

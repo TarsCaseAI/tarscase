@@ -18,7 +18,7 @@ npm test
 npm start
 ```
 
-`npm run build:win` 生成 `dist\tarscase-0.1.1-x64-setup.exe` 和可直接运行的 `dist\win-unpacked\tarscase.exe`。构建工具和 Electron 版本锁定在 package-lock.json。首次使用 Codex 时，在「本机引擎配置」连接 ChatGPT、输入 OpenAI API Key，或选择本机已有的登录。
+`npm run build:win` 生成 `dist\tarscase-0.1.2-x64-setup.exe` 和可直接运行的 `dist\win-unpacked\tarscase.exe`。构建工具和 Electron 版本锁定在 package-lock.json。首次使用 Codex 时，在「本机引擎配置」连接 ChatGPT、输入 OpenAI API Key，或选择本机已有的登录。
 
 ## 使用
 
@@ -51,7 +51,9 @@ npm start
 
 ## 同账号多机器
 
-在每台电脑上用同一 GitHub 账号登录，从机器名旁的「侧栏选项」打开「管理机器」，设置本机名称和同一个可信 HTTPS 设备目录地址。每个用户只能看到自己账号的机器。发行方可在安装包中预置服务地址。客户端会自动同步，也可在同一菜单中选择「刷新设备列表」。
+双机接入、远端 Git 和草稿恢复的交付顺序与验收场景见[多机器开发与 Git 交付计划](docs/multi-machine-roadmap.md)。
+
+在两台电脑上用同一 GitHub 账号登录，打开「设置 → 我的机器」，分别勾选「开启多机同步」并保存。含默认设备目录的安装包可直接发现同账号设备。使用自建服务时，在「高级设置」填入同一个可信 HTTPS 地址。已保存的自建连接在升级后继续使用，取消勾选并保存可随时断开。本机名称可以修改，侧栏的「刷新设备列表」可立即同步。
 
 在 A 的主输入框上方点机器名，选 B，再选择 B 上的项目和引擎。也可以直接点 B 的项目行右侧的新建按钮。在主输入框按 Enter 发送，B 会创建独立工作树。打开 B 的已有对话，可在同一个输入框续聊。执行引擎使用 B 上的配置。
 

@@ -74,7 +74,9 @@ async function check(dir, runtime) {
     proc.kill();
     await closed;
   }
-  assert.equal(run(testExe, ['/S']).status, 0);
+  // The silent installer waits for robocopy to finish the entire previous runtime.
+  // Killing its parent mid-copy leaves a writer in the rollback directory.
+  assert.equal(run(testExe, ['/S'], { timeout: 0 }).status, 0);
   const saved = fs
     .readdirSync(backup, { withFileTypes: true })
     .find((entry) => entry.isDirectory());

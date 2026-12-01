@@ -152,6 +152,9 @@ test('two installations browse the same account, including offline history, whil
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
   const url = 'http://127.0.0.1:' + service.address().port;
+  const metadata = await fetch(url + '/v1/info');
+  assert.equal(metadata.status, 200);
+  assert.deepEqual(await metadata.json(), { service: 'tarscase-machine-directory', protocol: 1 });
   const project = randomUUID(),
     task = randomUUID();
   async function machine(name, credential, seed = false) {
