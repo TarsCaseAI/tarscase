@@ -57,11 +57,11 @@ npm start
 
 Codex、Claude、DeepSeek 和 Kimi 的任务在执行机器上统一通过 Agent Client Protocol（ACP v1）运行。工作台内置适配器，已有任务通过原引擎的会话 ID 续聊。[ACP 会话协议](https://agentclientprotocol.com/protocol/v1/session-setup)
 
-Windows x64 安装包内含 Codex 0.172.0 和 Lody 的独立 ACP 适配器。通过「连接 ChatGPT」在 OpenAI 页面输入设备码，或通过「使用 API Key」验证 OpenAI 模型读取权限。每次新连接独立保存，旧对话继续使用创建时的身份和线程。升级前的对话沿用本机 Codex 身份。新连接的凭据使用 Windows 凭据存储，工作区备份不包含这些凭据和 Codex 原生会话。Claude 使用支持 `--restricted` 的本机 Claude Code，可沿用本机登录或填写 Anthropic API Key。
+Windows x64 安装包内含 Codex 0.172.0 和独立的 ACP 适配器。通过「连接 ChatGPT」在 OpenAI 页面输入设备码，或通过「使用 API Key」验证 OpenAI 模型读取权限。每次新连接独立保存，旧对话继续使用创建时的身份和线程。升级前的对话沿用本机 Codex 身份。新连接的凭据使用 Windows 凭据存储，工作区备份不包含这些凭据和 Codex 原生会话。Claude 使用支持 `--restricted` 的本机 Claude Code，可沿用本机登录或填写 Anthropic API Key。
 
 Windows x64 安装包内置 DeepSeek Harness 和 Kimi Code CLI。选择 DeepSeek 并填写 DeepSeek API Key，或选择 Kimi、选定 Kimi Code 或 Moonshot 开放平台（中国）并填写对应的 API Key。密钥经系统加密后保存在当前账号的本机工作区。两个引擎均支持普通对话、项目任务和续聊。升级前通过 Claude Code 创建的 DeepSeek 对话首次续聊时，会把已保存的提问和回复带入新的 Harness 会话。
 
-目录保存设备名、项目名、对话标题及状态，并同步已结束轮次的提问和回复。每条回复最多同步前 131072 个 UTF-16 代码单元，界面会标明截断。上述内容保存在服务器 SQLite 中，服务器管理员可读取。连接期间，目录还会在内存中临时转发当前提问、回复片段、工具名称和批准详情。详情可能包含路径、命令或文件内容。超过远程预览上限的请求需在执行机器上处理。GitHub 和 Google 按各自的稳定用户 ID 区分。[设备目录部署说明](server/README.md) · [Lody 机器登记实现](https://github.com/LodyAI/Lody/blob/2977bb6d533c21e6431b28637e8751539db9af9d/apps/cli/src/lib/message-handler.ts)
+目录保存设备名、项目名、对话标题及状态，并同步已结束轮次的提问和回复。每条回复最多同步前 131072 个 UTF-16 代码单元，界面会标明截断。上述内容保存在服务器 SQLite 中，服务器管理员可读取。连接期间，目录还会在内存中临时转发当前提问、回复片段、工具名称和批准详情。详情可能包含路径、命令或文件内容。超过远程预览上限的请求需在执行机器上处理。GitHub 和 Google 按各自的稳定用户 ID 区分。[设备目录部署说明](server/README.md)
 
 ## Git 提交与历史
 
@@ -84,7 +84,7 @@ Windows x64 安装包内置 DeepSeek Harness 和 Kimi Code CLI。选择 DeepSeek
 
 本机保存一份活动登录。Windows 使用系统加密存储保护 OAuth 凭据和设备密钥。重开后，点击「进入工作区」时会核验保存的账号，断网时可使用本机尚未过期的授权。旧版保存的有效 Google 会话仍可进入原工作区。退出或授权失效后，登录页只提供 GitHub。
 
-## 与 Lody 对照的主要功能
+## 主要功能
 
 | 场景 | tarscase 当前可用 | 待实现 |
 | --- | --- | --- |
@@ -94,8 +94,6 @@ Windows x64 安装包内置 DeepSeek Harness 和 Kimi Code CLI。选择 DeepSeek
 | 代理运行 | Codex、Claude、DeepSeek、Kimi 配置，跨机器新建任务和续聊，待发送队列的编辑和撤回 | 单次任务内切换引擎 |
 | 代码审阅 | 提交前逐文件预览、审阅提交、快进合并、推送分支和创建 GitHub PR | 内置终端、跨仓库 PR |
 | 自动化与协作 | 本机持久化 | 定时任务、移动端与团队同步 |
-
-对照依据见 [Lody 源码](https://github.com/LodyAI/Lody/tree/2977bb6d533c21e6431b28637e8751539db9af9d)。
 
 ## 许可证
 
