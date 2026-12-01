@@ -84,6 +84,7 @@ function gitQuery(data, machine) {
     scope.type === 'task' && project.tasks.some(task => task.id === scope.id));
   if (!found) reject(404, '找不到远端 Git 工作树。');
   if (data.op === 'status') return { scope, op: 'status' };
+  if (data.op === 'branches' && scope.type === 'project') return { scope, op: 'branches' };
   if (data.op !== 'patch') reject(400, '不支持的 Git 查询。');
   if (!['working', 'staged'].includes(data.area)) reject(400, '无效的差异范围。');
   return {
@@ -271,6 +272,9 @@ function createDirectory({
     if (!m) reject(404, '找不到这台机器。');
     return m;
   }
+  function onlineSession(owner, target) {
+    return [...sessions.values()].find(s => s.owner === owner && s.id === target && s.expires > now());
+  }
   async function route(req) {
     const url = new URL(req.url, 'http://localhost');
     if (req.method === 'GET' && url.pathname === '/v1/info')
@@ -318,6 +322,7 @@ function createDirectory({
           'diagnostics',
           'history-paging',
           'remote-git',
+          'project-branches',
         ],
       };
     }
@@ -341,9 +346,10 @@ function createDirectory({
       const target = gitTarget[1];
       const m = machine(owner, target);
       if (!m.active || now() - m.seen >= 70000) reject(409, '执行机器已离线。');
-      const peer = [...sessions.values()].find(s => s.owner === owner && s.id === target && s.expires > now());
+      const peer = onlineSession(owner, target);
       if (!peer?.gitReads) reject(409, '请更新执行机器以查看 Git。');
       const query = gitQuery(data, m);
+      if (query.op === 'branches' && !peer.projectBranches) reject(409, '请更新执行机器以选择起始分支。');
       if (gitReads.size >= 256 || [...gitReads.values()].filter(r => r.owner === owner && r.target === target).length >= 4)
         reject(409, '执行机器正在处理其他 Git 查询，请稍后刷新。');
       const ticket = randomUUID();
@@ -513,6 +519,10 @@ function createDirectory({
         engine: engine(data.engine),
         prompt: string(data.prompt, 64000).trim(),
       };
+      if (data.branch != null) {
+        job.branch = string(data.branch, 32767);
+        if (!job.project || job.task || !job.branch.trim()) reject(400, '只有新建项目任务可以选择起始分支。');
+      }
       if (!job.prompt || !deviceId.test(target) || target === local)
         reject(400, '请选择另一台设备并填写消息。');
       const payload = JSON.stringify(job),
@@ -536,6 +546,8 @@ function createDirectory({
         };
       }
       const m = machine(owner, target);
+      if (job.branch && !onlineSession(owner, target)?.projectBranches)
+        reject(409, '执行机器未就绪或需要更新才能选择起始分支。');
       if (
         !m.active ||
         now() - m.seen >= 70000 ||
@@ -639,6 +651,7 @@ function createDirectory({
         if (row) grant.run(owner, row.id);
       }
       const rows = parseLive(data.live);
+      const projectBranches = data.gitReads === true && data.projectBranches === true;
       const traceStage = db.prepare(
         'INSERT OR IGNORE INTO job_stages SELECT owner,id,?,? FROM jobs WHERE owner=? AND target=? AND id=?',
       );
@@ -667,6 +680,10 @@ function createDirectory({
         if (!engines.length)
           db.prepare(
             "UPDATE jobs SET state='failed',detail='目标设备已关闭远程执行。',payload=NULL WHERE owner=? AND target=? AND state='waiting'",
+          ).run(owner, local);
+        else if (!projectBranches)
+          db.prepare(
+            "UPDATE jobs SET state='failed',detail='请更新执行机器后重新选择起始分支。',payload=NULL WHERE owner=? AND target=? AND state='waiting' AND json_extract(payload,'$.branch') IS NOT NULL",
           ).run(owner, local);
         const put = db.prepare(
           'INSERT OR REPLACE INTO turns VALUES(?,?,?,?,?)',
@@ -697,6 +714,7 @@ function createDirectory({
         throw error;
       }
       session.gitReads = data.gitReads === true;
+      session.projectBranches = projectBranches;
       const queries = [];
       if (session.gitReads) {
         const syncId = typeof data.syncId === 'string' && uuid.test(data.syncId) ? data.syncId : null;
@@ -708,6 +726,7 @@ function createDirectory({
           queries.push({ ticket, query: read.query });
         }
       }
+      const branchDevices = new Set([...sessions.values()].filter(s => s.owner === owner && s.projectBranches && s.expires > now()).map(s => s.id));
       return {
         gitReads: queries,
         decisions: offer(session, rows, acknowledgements),
@@ -735,6 +754,7 @@ function createDirectory({
             seen: m.seen,
             engines: JSON.parse(m.engines),
             online: !!m.active && now() - m.seen < 70000,
+            ...(branchDevices.has(m.id) && { projectBranches: true }),
           })),
       };
     }

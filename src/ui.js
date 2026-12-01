@@ -331,7 +331,7 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
   remoteView = null;
   $('remoteActivity').hidden = true;
   document.querySelector('.composer-dock').classList.remove('remote');
-  for (const id of ['remoteFeedback', 'remoteEngineChip', 'remoteProjectChip']) $(id).hidden = true;
+  for (const id of ['remoteFeedback', 'remoteEngineChip', 'remoteProjectChip', 'remoteBranchChip']) $(id).hidden = true;
   document.querySelector('.tabs').hidden = false;
   $('rename').hidden = false;
   $('archive').hidden = false;
@@ -444,18 +444,55 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
   if (tab === 'log') await listTurns();
   await refreshOutput();
 }
+const isLanding = key => key.startsWith('new:') || key.endsWith('/new');
+let landingKey, landingDraft = { text: '' }, landingWriteFailed = false;
+function readLanding() {
+  if (!landingKey || landingWriteFailed) return landingDraft;
+  try {
+    const saved = JSON.parse(localStorage.getItem(landingKey));
+    landingDraft = typeof saved?.text === 'string' ? saved : { text: '' };
+  } catch { /* Keep the in-window draft when storage is unavailable. */ }
+  return landingDraft;
+}
+function writeLanding(text, submission) {
+  landingDraft = { text, submission };
+  try {
+    if (text) localStorage.setItem(landingKey, JSON.stringify(landingDraft));
+    else localStorage.removeItem(landingKey);
+    landingWriteFailed = false;
+  } catch { landingWriteFailed = true; }
+}
+function markLandingSend(id, prompt) {
+  const draft = readLanding();
+  if (draft.text.trim() === prompt) writeLanding(draft.text, id);
+}
+function clearSentLanding(id) {
+  if (!landingKey || readLanding().submission !== id) return;
+  writeLanding('');
+  if (isLanding(draftKey)) $('prompt').value = '';
+}
+window.addEventListener('storage', event => {
+  if (!landingKey || event.key !== landingKey) return;
+  landingWriteFailed = false;
+  const { text } = readLanding();
+  if (isLanding(draftKey) && !$('prompt').readOnly) {
+    $('prompt').value = text;
+    controls();
+  }
+});
 function selectDraft(key, submission) {
   if (key === draftKey) return;
   if (submission?.creation && !$('prompt').value) drafts.delete(draftKey);
   else drafts.set(draftKey, {
-    text: $('prompt').value,
+    ...drafts.get(draftKey),
+    text: isLanding(draftKey) ? undefined : $('prompt').value,
     permission: permissionMode(),
     agent: draftKey.startsWith('remote/') ? $('remoteEngine').value :
       task && task.lastModel == null ? $('runEngine').value : undefined,
   });
   draftKey = key;
   const draft = drafts.get(key);
-  $('prompt').value = draft?.text || '';
+  $('prompt').value = isLanding(key) ? readLanding().text : draft?.text || '';
   $('pairEnabled').checked = false;
   showPermissionMode(draft?.permission ?? submission?.permission);
   $('approvalBox').hidden = true;
@@ -510,6 +547,9 @@ function showRemote(device, group, remoteTask = null) {
   timelineView.refresh();
   remoteActivity.refresh();
 }
+function preferredBaseBranch(names, previous, defaultBranch, current) {
+  return [previous, defaultBranch, 'main', 'master', current].find(name => names.includes(name)) || names[0] || '';
+}
 async function loadBranches() {
   const projectId = project.id;
   const previous =
@@ -522,9 +562,7 @@ async function loadBranches() {
     ...names.map((name) => new Option(name, name)),
   );
   $('baseBranch').dataset.project = project.id;
-  if (names.includes(previous)) $('baseBranch').value = previous;
-  else if (names.includes(project.defaultBranch)) $('baseBranch').value = project.defaultBranch;
-  else if (names.includes(current)) $('baseBranch').value = current;
+  $('baseBranch').value = preferredBaseBranch(names, previous, project.defaultBranch, current);
 }
 async function openProject() {
   const p = await api.openProject();
@@ -697,6 +735,7 @@ async function finishComposer(request, hold, key = composerKey) {
     if (task?.id === request.task) await listTasks(task.id, task.project);
     throw Error('该对话已固定 Agent，请核对模型后重新发送。');
   }
+  if (request.creation) clearSentLanding(request.id);
   return result;
 }
 async function sendMessage() {
@@ -737,7 +776,10 @@ async function sendMessage() {
           ...(paired && { reviewWithClaude: true }),
         },
   };
-  if (!saved) await composerRecord('put', request);
+  if (!saved) {
+    if (request.creation) markLandingSend(id, typed);
+    await composerRecord('put', request);
+  }
   if (saved) {
     // Resolve the original payload before admitting edits or an intentional second send.
     const same =
@@ -749,6 +791,7 @@ async function sendMessage() {
           img.length === saved.images[i].length &&
           img.every((v, j) => v === saved.images[i][j]),
       );
+    if (same && saved.creation) markLandingSend(saved.id, typed);
     const result = await finishComposer(saved, true);
     if (!same)
       throw Error(
@@ -773,7 +816,10 @@ async function sendMessage() {
   await listTasks(target, project?.id, request);
   $('prompt').focus();
 }
-$('prompt').oninput = controls;
+$('prompt').oninput = () => {
+  if (landingKey && isLanding(draftKey)) writeLanding($('prompt').value);
+  controls();
+};
 $('composer').onsubmit = (e) => {
   e.preventDefault();
   if ($('run').disabled) return;
@@ -836,6 +882,8 @@ window.addEventListener(
       await engineSettings.loadModels();
       const { account } = await api.accountStatus();
       composerOwner = account.provider + ':' + account.id;
+      landingKey = 'tarscase:landingDraft:' + composerOwner;
+      $('prompt').value = readLanding().text;
       const view = await api.windowConversation?.();
       composerKey = view?.slot ? [composerOwner, view.epoch, view.slot] : composerOwner;
       if (view && !view.slot) {

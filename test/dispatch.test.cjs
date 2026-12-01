@@ -169,11 +169,16 @@ test('another device of the same account starts and continues a task on its owne
     'start',
   );
   const project = b.store.openProject(repo);
+  git('switch', '-c', 'feature/start');
+  git('-c', 'user.name=Test', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-m', 'feature base');
+  const base = git('rev-parse', 'HEAD').toString().trim();
+  git('switch', 'main');
   await b.sync();
   const coding = {
     ...job,
     id: randomUUID(),
     project: project.id,
+    branch: 'feature/start',
     engine: 'claude',
     prompt: 'project',
   };
@@ -182,6 +187,33 @@ test('another device of the same account starts and continues a task on its owne
   await wait();
   assert.notEqual(b.store.task(coding.id).folder, repo);
   assert.equal(b.store.task(coding.id).project, project.id);
+  assert.equal(b.store.task(coding.id).target, 'feature/start');
+  assert.equal(b.store.task(coding.id).base, base);
+  await assert.rejects(a.dispatch(b.id, { ...coding, branch: 'main' }), /编号/);
+  await assert.rejects(a.dispatch(b.id, { ...next, id: randomUUID(), branch: 'main' }));
+  const removed = { ...coding, id: randomUUID(), branch: 'missing-branch' };
+  await a.dispatch(b.id, removed);
+  await b.sync();
+  const missing = await a.receipt(removed.id);
+  assert.equal(missing.state, 'failed');
+  assert.match(missing.detail, /重新选择/);
+  assert.throws(() => b.store.task(removed.id));
   assert.equal((await a.turns(b.id, coding.id)).items[0].engine, 'claude');
   assert.equal(a.store.projects().length, 0);
+
+  const queued = { ...coding, id: randomUUID() };
+  await a.dispatch(b.id, queued);
+  const legacy = await b.request('/v1/sync', 'POST', { name: b.name, engines: ['claude'], turns: [], gitReads: true });
+  assert.ok(!legacy.jobs.some(item => item.id === queued.id));
+  assert.match((await a.receipt(queued.id)).detail, /更新执行机器/);
+  await assert.rejects(a.dispatch(b.id, { ...coding, id: randomUUID() }), /执行机器/);
+  await b.sync();
+  const retired = { ...coding, id: randomUUID() };
+  await a.dispatch(b.id, retired);
+  b.store.removeProject(project.id);
+  await b.sync();
+  assert.equal((await a.receipt(retired.id)).state, 'failed');
+  assert.throws(() => b.store.task(retired.id));
+  a.capabilities = a.capabilities.filter(c => c !== 'project-branches');
+  await assert.rejects(a.dispatch(b.id, { ...coding, id: randomUUID() }), /更新设备目录/);
 });

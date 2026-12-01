@@ -23,6 +23,13 @@ require(path.join(src, 'acp-client.cjs')).modelCatalog = async () => ({
   })),
 });
 Accounts.prototype.verify = async function () {};
+if (!process.send && role === 'A') {
+  Accounts.prototype.login = async function (provider) {
+    const id = fs.readFileSync(file('login-account'), 'utf8');
+    this.store.setSetting('oauth.session', this.seal({ account: { provider, id, name: 'QA ' + id }, token: 'test' }));
+    this.changed();
+  };
+}
 if (!process.send && role === 'B') {
   const { MachineClient } = require(path.join(src, 'machines.cjs'));
   const start = MachineClient.prototype.start;
@@ -103,6 +110,7 @@ if (!process.send)
       git('config', 'user.name', 'QA');
       git('config', 'user.email', 'qa@example.invalid');
       git('commit', '--allow-empty', '-m', 'base');
+      if (role === 'B') git('branch', 'feature/remote-start');
       s.openProject(repo);
     }
     s.close();
@@ -215,6 +223,7 @@ app.on('browser-window-created', (_, win) =>
       }
       await wait('settings', () => js("$('machineSettings').open"));
       if (role === 'A' && fs.existsSync(file('closed'))) {
+        assert.equal(await js("$('prompt').value"), 'draft after restart');
         await wait('receipt', async () => {
           await js('machineBrowser.refresh(true)');
           return js("$('remoteOutbox').textContent.includes('已接收')");
@@ -234,6 +243,7 @@ app.on('browser-window-created', (_, win) =>
         );
         if (!process.env.TARSCASE_PEER_ASAR) {
           await wait('read-only remote worktree', () => js("$('workingFiles').textContent.includes('peer.txt') && $('gitScope').textContent.includes('B')"));
+          assert.match(await js("$('gitUpstream').textContent"), /feature\/remote-start/);
           assert.ok(await js("!$('pushBranch').checkVisibility() && !$('gitWrite').checkVisibility() && !$('showHistory').checkVisibility() && !$('workingFiles').querySelector('[data-index-action]')"));
           await js("$('workingFiles').querySelector('.git-file-name').click()");
           await wait('on-demand remote patch', () => js("$('previewPatch').textContent.includes('+remote file')"));
@@ -262,9 +272,10 @@ app.on('browser-window-created', (_, win) =>
         }
         await js("$('newTask').click()");
         await wait('new local chat', () => js('!busy && !task && !remoteView'));
+        assert.equal(await js("$('prompt').value"), 'draft after restart');
         const compose = () =>
           js(
-            "$('runEngine').value='claude';engineSettings.modelLabel();$('prompt').value='local composer receipt';controls();$('composer').requestSubmit()",
+            "$('runEngine').value='claude';engineSettings.modelLabel();$('prompt').value='local composer receipt';$('prompt').dispatchEvent(new Event('input'));$('composer').requestSubmit()",
           );
         await compose();
         await wait('lost local reply', () =>
@@ -370,6 +381,14 @@ app.on('browser-window-created', (_, win) =>
           return other && await other.webContents.executeJavaScript("typeof task !== 'undefined' && !busy && task?.id").catch(() => false) === gitTask.id;
         });
         assert.equal(await js('task?.id || null'), null);
+        assert.equal(await js("$('prompt').value"), '');
+        const inOther = code => other.webContents.executeJavaScript(code);
+        await js("$('prompt').value='two windows'; $('prompt').dispatchEvent(new Event('input'))");
+        assert.equal(await inOther("$('prompt').value"), '');
+        await inOther("$('newTask').click()");
+        await wait('same landing draft in second window', () => inOther("!busy && !task && $('prompt').value==='two windows'"));
+        await inOther("$('prompt').value=''; $('prompt').dispatchEvent(new Event('input'))");
+        await wait('clearing shared draft in first window', () => js("$('prompt').value===''"));
         other.close();
         await wait('original window remains open', () => require('electron').BrowserWindow.getAllWindows().length === 1);
         const launcher = require('node:child_process').spawn(process.execPath, [app.getAppPath(), copiedLink], {
@@ -414,10 +433,18 @@ app.on('browser-window-created', (_, win) =>
             o.modelOptions.effort === 'low' && task.id === ${JSON.stringify(original.task)} &&
             o.run.thread === ${JSON.stringify(original.thread)})`));
         }
-        await js("$('accountMenu').click(); $('logout').click()");
+        await js("$('newTask').click()");
+        await wait('new private draft', () => js('!busy && !task'));
+        await js("$('prompt').value='private to first account'; $('prompt').dispatchEvent(new Event('input')); $('accountMenu').click(); $('logout').click()");
         await wait('signed out', () =>
           js("!!$('githubLogin') && $('githubLogin').checkVisibility() && $('themeSelect').value === 'dark'").catch(() => false),
         );
+        mark('login-account', '456');
+        await js("$('githubLogin').click()");
+        await wait('second test account', () => js("$('continueAccount').checkVisibility()"));
+        await js("$('continueAccount').click()");
+        await wait('second workspace', () => js("!busy && composerOwner==='github:456'"));
+        assert.equal(await js("$('prompt').value"), '');
         mark(
           'verified',
           'Verified remote composer drafts and delivery recovery, local model switches, sidebar actions and Git review/merge.' +
@@ -475,25 +502,32 @@ app.on('browser-window-created', (_, win) =>
         "[...$('deviceList').querySelectorAll('button')].find(b=>b.textContent==='新建任务').click()",
       );
       await wait('remote main composer', () => js("!!remoteView && $('prompt').checkVisibility() && !$('machineSettings').open && !busy"));
-      await js("$('prompt').value='remote draft'; $('newTask').click()");
-      await wait('separate local draft', () => js("!busy && !remoteView && $('prompt').value === ''"));
-      await js("$('prompt').value='local draft'; $('composerDevice').click()");
+      await js("$('prompt').value='remote draft'; $('prompt').dispatchEvent(new Event('input')); $('newTask').click()");
+      await wait('local new conversation', () => js("!busy && !remoteView"));
+      assert.equal(await js("$('prompt').value"), 'remote draft');
+      await js("$('prompt').value='local draft'; $('prompt').dispatchEvent(new Event('input')); $('composerDevice').click()");
       await wait('machine selector', () => js("$('sidebarMenu').matches(':popover-open') && !busy"));
       await js("[...$('sidebarMenu').querySelectorAll('button')].find(b=>b.textContent==='B · 在线').click()");
-      await wait('restored remote draft', () => js("!busy && !!remoteView && $('prompt').value === 'remote draft'"));
+      await wait('remote new conversation', () => js("!busy && !!remoteView"));
+      assert.equal(await js("$('prompt').value"), 'local draft');
       if (!process.env.TARSCASE_PEER_ASAR) {
         await wait('remote projects', () => js("$('remoteProject').options.length > 1"));
         const changeProject = index => js("$('remoteProject').selectedIndex=" + index + ";$('remoteProject').dispatchEvent(new Event('change'))");
         await changeProject(1);
-        await wait('separate project draft', () => js("!busy && remoteView.group.name==='peer-project' && $('prompt').value===''"));
-        await js("$('prompt').value='project draft'");
+        await wait('remote project', () => js("!busy && remoteView.group.name==='peer-project'"));
+        assert.equal(await js("$('prompt').value"), 'local draft');
+        await js("$('prompt').value='project draft'; $('prompt').dispatchEvent(new Event('input'))");
         await changeProject(0);
-        await wait('ordinary remote draft', () => js("!busy && $('prompt').value==='remote draft'"));
+        await wait('ordinary remote draft', () => js("!busy && remoteView.group.name==='普通对话' && $('prompt').value==='project draft'"));
         await changeProject(1);
         await wait('restored project draft', () => js("!busy && $('prompt').value==='project draft'"));
+        await wait('remote base branches', () => js("$('remoteBranch')?.checkVisibility() && [...$('remoteBranch').options].some(o=>o.value==='feature/remote-start')"));
+        await js("$('remoteBranch').value='feature/remote-start'; $('remoteBranch').dispatchEvent(new Event('change'))");
+      } else {
+        assert.ok(await js("!$('remoteBranch')?.checkVisibility()"));
       }
       await js(
-        "$('prompt').value='QA recovery';$('remoteEngine').value='claude';controls();$('composer').requestSubmit()",
+        "$('prompt').value='QA recovery';$('prompt').dispatchEvent(new Event('input'));$('remoteEngine').value='claude';controls();$('composer').requestSubmit()",
       );
       await wait('durable message', () =>
         js("$('dispatchStatus').textContent.includes('已保存在本机')"),
@@ -502,6 +536,9 @@ app.on('browser-window-created', (_, win) =>
         await js('api.machineDirectory().then(s=>s.outbox[0].state)'),
         'unconfirmed',
       );
+      await js("$('newTask').click()");
+      await wait('another landing', () => js("!busy && !remoteView && !task"));
+      await js("$('prompt').value='draft after restart'; $('prompt').dispatchEvent(new Event('input'))");
       app.once('will-quit', () => mark('closed'));
       app.quit();
     } catch (e) {

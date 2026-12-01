@@ -268,6 +268,8 @@ const deviceSettings = (() => {
   }
   function render(next) {
     state = next;
+    if (landingDraft.submission && state.outbox?.some(row => row.id === landingDraft.submission && row.state === 'accepted'))
+      clearSentLanding(landingDraft.submission);
     if (remoteView) resumeDelivery(remoteView);
     if (!$('machineSettings').open) return;
     $('deviceList').replaceChildren(
@@ -469,6 +471,31 @@ const deviceSettings = (() => {
     projectOptions(view, groups);
     resumeDelivery(view);
   }
+  async function loadRemoteBranches(view) {
+    if (view.branchLoad === 'loading') return;
+    view.branchLoad = 'loading';
+    view.branchIssue = '';
+    const select = $('remoteBranch');
+    if (!view.branch) select.replaceChildren(new Option('正在读取分支…', ''));
+    controls();
+    try {
+      const { names, current, defaultBranch } = await api.remoteGit(view.device, {
+        op: 'branches', scope: { type: 'project', id: view.group.id },
+      });
+      if (remoteView !== view) return;
+      if (!Array.isArray(names) || !names.length) throw Error('项目没有可选的本地分支。');
+      view.branch = preferredBaseBranch(names, view.branch || drafts.get(view.key)?.branch, defaultBranch, current);
+      selectOptions(select, names.map(name => [name, name]), view.branch);
+      view.branchLoad = 'ready';
+    } catch (error) {
+      if (remoteView !== view) return;
+      view.branchLoad = 'failed';
+      view.branchIssue = errorText(error);
+      select.replaceChildren(new Option('重新读取分支', ''));
+    } finally {
+      if (remoteView === view) controls();
+    }
+  }
   function resumeDelivery(view) {
     const prior = deliveries.get(view.key) || state.outbox?.find(row =>
       ['unconfirmed', 'waiting'].includes(row.state) && row.target === view.device &&
@@ -491,6 +518,10 @@ const deviceSettings = (() => {
     $('composerMachine').textContent = view.name;
     $('composerDevice').title = view.name + ' · 选择机器';
     $('target').textContent = view.name + ' / ' + view.group.name;
+    const chooseBranch = !view.task && view.group.id !== general && (device?.projectBranches || !!view.branch);
+    $('remoteBranchChip').hidden = !chooseBranch;
+    if (chooseBranch && device?.online && device.projectBranches && view.branchLoad !== 'ready')
+      loadRemoteBranches(view);
     controls();
   }
   function composerControls(view) {
@@ -498,18 +529,21 @@ const deviceSettings = (() => {
     const closed = view.remoteTask && (view.remoteTask.archived || !['open', 'review'].includes(view.remoteTask.state));
     const unavailable = view.missing ? '此项目已从执行机器移除' :
       !view.peer?.online ? (view.peer?.online === false ? '执行机器离线' : '正在等待设备连接') :
-      !view.peer.engines?.includes($('remoteEngine').value) ? '执行机器尚未配置此引擎' : '';
+      !view.peer.engines?.includes($('remoteEngine').value) ? '执行机器尚未配置此引擎' :
+      view.branch && !view.peer.projectBranches ? '请更新执行机器以使用所选分支' : '';
     const progress = { sending: '正在发送…', waiting: '已发送，等待执行机器接收。',
       unconfirmed: '已保存在本机，恢复连接后会核对回执。', accepted: '机器已接收，正在同步对话。' };
-    const status = view.issue || (delivery && progress[delivery.state]) ||
+    const status = view.issue || (delivery && progress[delivery.state]) || view.branchIssue ||
       (closed ? '此远端任务已结束。' : unavailable && unavailable + '，可继续编辑草稿。');
     $('dispatchStatus').textContent = status || '';
     $('remoteFeedback').hidden = !status;
     $('newRemoteRequest').hidden = !delivery || delivery.state === 'sending';
     $('remoteProject').disabled = !!view.task || busy;
     $('remoteEngine').disabled = !!view.task || !!delivery || busy;
+    const branchPending = !$('remoteBranchChip').hidden && view.branchLoad !== 'ready';
+    $('remoteBranch').disabled = busy || !!delivery || !view.peer?.online || view.branchLoad === 'loading';
     $('prompt').readOnly = !!closed || !!delivery || busy;
-    $('run').disabled = busy || !!closed || !!delivery || !!unavailable || !$('prompt').value.trim();
+    $('run').disabled = busy || !!closed || !!delivery || !!unavailable || branchPending || !$('prompt').value.trim();
     $('run').title = '发送到 ' + view.name;
     $('run').setAttribute('aria-label', $('run').title);
   }
@@ -523,13 +557,22 @@ const deviceSettings = (() => {
     if (remoteView) remoteView.engine = $('remoteEngine').value;
     controls();
   };
+  $('remoteBranch').onfocus = () => {
+    if (remoteView?.branchLoad === 'failed') loadRemoteBranches(remoteView);
+  };
+  $('remoteBranch').onchange = () => {
+    if (remoteView?.branchLoad !== 'ready') return;
+    remoteView.branch = $('remoteBranch').value;
+    drafts.set(remoteView.key, { ...drafts.get(remoteView.key), branch: remoteView.branch });
+  };
   $('newRemoteRequest').onclick = () => {
     if (!remoteView) return;
     const delivery = deliveries.get(remoteView.key);
     if (!delivery || delivery.state === 'sending') return;
     dismissed.add(delivery.id);
     deliveries.delete(remoteView.key);
-    $('prompt').value = '';
+    if (!remoteView.task) clearSentLanding(delivery.id);
+    $('prompt').value = remoteView.task ? '' : readLanding().text;
     remoteView.issue = '';
     controls();
     $('prompt').focus();
@@ -550,6 +593,7 @@ const deviceSettings = (() => {
             view.issue = receipt.detail || '发送失败，请重试。';
             deliveries.delete(view.key);
             dismissed.add(delivery.id);
+            if (view.branch && view.peer?.online && view.peer.projectBranches) loadRemoteBranches(view);
             return;
           }
           if (receipt.state === 'accepted' && canOpen()) {
@@ -558,7 +602,8 @@ const deviceSettings = (() => {
             if (result && canOpen()) {
               deliveries.delete(view.key);
               dismissed.add(delivery.id);
-              $('prompt').value = '';
+              if (!view.task) clearSentLanding(delivery.id);
+              else $('prompt').value = '';
               await showRemote(peer, result.group, result.task);
               return;
             }
@@ -578,7 +623,9 @@ const deviceSettings = (() => {
     if (view !== remoteView || $('run').disabled) return;
     const prompt = $('prompt').value.trim();
     const body = { engine: $('remoteEngine').value, project: view.group.id === general ? null : view.group.id, task: view.task || null, prompt };
+    if (view.branch) body.branch = view.branch;
     const delivery = { id: crypto.randomUUID(), state: 'sending' };
+    if (!view.task) markLandingSend(delivery.id, prompt);
     deliveries.set(view.key, delivery);
     view.issue = '';
     controls();

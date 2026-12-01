@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
 const { Workspace } = require('./workspace.cjs');
 const { Runner } = require('./runner.cjs');
-const { RemoteOutbox } = require('./remote-outbox.cjs');
+const { RemoteOutbox, validRemoteJob } = require('./remote-outbox.cjs');
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 function accountKey(account) {
   if (
@@ -431,6 +431,7 @@ class MachineClient {
         name: this.name,
         syncId: randomUUID(),
         gitReads: this.capabilities.includes('remote-git'),
+        projectBranches: this.capabilities.includes('project-branches'),
         rename: this.store.getSetting('machine.pendingName') === this.name,
         confirmWaiting: this.capabilities.includes('delivery-grants')
           ? this.store.db
@@ -499,7 +500,7 @@ class MachineClient {
           );
         } catch (e) {
           state = 'failed';
-          detail = '执行机器未能接收任务，请检查项目、引擎配置和任务状态。';
+          detail = e.code === 'BRANCH_GONE' ? e.message : '执行机器未能接收任务，请检查项目、引擎配置和任务状态。';
         }
         await this.request('/v1/jobs/' + encodeURIComponent(job.id), 'POST', {
           state,
@@ -507,24 +508,16 @@ class MachineClient {
         });
       }
     } while (turns.length === 4 || received.length || decisions.length);
-    await this.outgoing.reconcile(this.destination, this.outbox, (...args) => {
+    await this.outgoing.reconcile(this.destination, this.outbox, (route, method, body) => {
       this.controller.signal.throwIfAborted();
       this.proof();
-      return this.request(...args);
+      if (body?.branch && !this.capabilities.includes('project-branches'))
+        throw Object.assign(Error('请更新设备目录后重新选择起始分支。'), { status: 409 });
+      return this.request(route, method, body);
     });
   }
   receive(job, supported = this.engines()) {
-    const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-    if (
-      !uuid.test(job.id) ||
-      (job.task != null && !uuid.test(job.task)) ||
-      (job.project != null && !uuid.test(job.project)) ||
-      typeof job.prompt !== 'string' ||
-      !job.prompt.trim() ||
-      job.prompt.length > 64000 ||
-      !this.runner ||
-      !supported.includes(job.engine)
-    )
+    if (!validRemoteJob(job) || !this.runner || !supported.includes(job.engine))
       throw Error('无效任务。');
     const id = job.task || job.id;
     const data = JSON.stringify([
@@ -532,6 +525,7 @@ class MachineClient {
       job.project ?? null,
       job.engine,
       job.prompt,
+      ...(job.branch == null ? [] : [job.branch]),
     ]);
     const digest = hash(data);
     const scope = this.destination;
@@ -539,6 +533,10 @@ class MachineClient {
       .prepare('SELECT * FROM received_jobs WHERE destination=? AND id=?')
       .get(scope, job.id);
     if (receipt && receipt.digest !== digest) throw Error('远程请求编号冲突。');
+    if (!receipt && job.project && this.store.project(job.project).removed)
+      throw Error('项目已从执行机器移除。');
+    if (!receipt && job.branch && !this.store.branches(job.project).names.includes(job.branch))
+      throw Object.assign(Error('起始分支已不存在，请重新选择。'), { code: 'BRANCH_GONE' });
     const permission = receipt ? receipt.permission : 'ask';
     if (!receipt)
       this.store.db
@@ -558,7 +556,7 @@ class MachineClient {
       null,
       job.task
         ? null
-        : { project: job.project ?? null, branch: null, engine: job.engine },
+        : { project: job.project ?? null, branch: job.branch ?? null, engine: job.engine },
     );
     this.revision++;
   }
@@ -693,7 +691,13 @@ class MachineClient {
         if (!['task', 'project'].includes(scope?.type)) throw Error();
         const project = scope.type === 'task' ? this.store.task(scope.id).project : scope.id;
         if (!project || this.store.project(project).removed) throw Error();
-        if (op === 'status') {
+        if (op === 'branches' && scope.type === 'project') {
+          const { names, current } = this.store.branches(project);
+          const result = { names, current, defaultBranch: this.store.project(project).defaultBranch };
+          if (Buffer.byteLength(JSON.stringify(result)) > 1024 * 1024)
+            throw Error('分支列表过大，请在执行机器上查看。');
+          reply = { result };
+        } else if (op === 'status') {
           const status = await this.store.gitPanel(scope);
           if (Buffer.byteLength(JSON.stringify(status)) > 1024 * 1024)
             throw Error('更改列表过大，请在执行机器上查看。');
@@ -704,7 +708,7 @@ class MachineClient {
         } else throw Error();
       } catch (error) {
         // Git stderr may include absolute paths from the executing machine.
-        reply = { error: ['更改列表过大，请在执行机器上查看。', '文件状态已变化，请刷新后重试。'].includes(error.message)
+        reply = { error: ['更改列表过大，请在执行机器上查看。', '分支列表过大，请在执行机器上查看。', '文件状态已变化，请刷新后重试。'].includes(error.message)
           ? error.message : '无法读取目标工作树，请在执行机器上检查后刷新。' };
       }
       this.controller.signal.throwIfAborted();

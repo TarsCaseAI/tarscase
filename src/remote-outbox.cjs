@@ -2,6 +2,15 @@ const { createHash } = require('node:crypto');
 const { kinds } = require('./engines.cjs');
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
+function validRemoteJob(job) {
+  if (!uuid.test(job?.id) || !kinds.includes(job.engine)) return false;
+  if (job.project != null && !uuid.test(job.project)) return false;
+  if (job.task != null && !uuid.test(job.task)) return false;
+  if (typeof job.prompt !== 'string' || !job.prompt.trim() || job.prompt.length > 64000) return false;
+  if (job.branch == null) return true;
+  return !!job.project && !job.task && typeof job.branch === 'string' && !!job.branch.trim() && job.branch.length <= 32767;
+}
+
 class RemoteOutbox {
   constructor(db) {
     this.db = db;
@@ -18,16 +27,7 @@ class RemoteOutbox {
     }
   }
   save(destination, target, job) {
-    if (
-      !/^[a-f0-9]{64}$/.test(target) ||
-      !uuid.test(job.id) ||
-      (job.project != null && !uuid.test(job.project)) ||
-      (job.task != null && !uuid.test(job.task)) ||
-      !kinds.includes(job.engine) ||
-      typeof job.prompt !== 'string' ||
-      !job.prompt.trim() ||
-      job.prompt.length > 64000
-    )
+    if (!/^[a-f0-9]{64}$/.test(target) || !validRemoteJob(job))
       throw Error('无效的远程任务。');
     const payload = JSON.stringify({
       target,
@@ -35,6 +35,7 @@ class RemoteOutbox {
       task: job.task ?? null,
       engine: job.engine,
       prompt: job.prompt.trim(),
+      ...(job.branch != null && { branch: job.branch }),
     });
     const digest = createHash('sha256').update(payload).digest('hex');
     const existing = this.db
@@ -129,4 +130,4 @@ class RemoteOutbox {
       .run(destination);
   }
 }
-module.exports = { RemoteOutbox };
+module.exports = { RemoteOutbox, validRemoteJob };

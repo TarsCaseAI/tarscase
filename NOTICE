@@ -10,3 +10,7 @@ The independent Codex ACP adapter is bundled from LodyAI/acp-extension-codex
 (9fc8d81d3bcda55a731d8ceea297b195f09b3109, MIT). tarscase adds a read-only
 automatic review mode and clears the Electron runtime flag at the adapter entry point.
 Upstream license files are included in resources/legal.
+
+The project base-branch selection order is adapted from LodyAI/Lody,
+packages/components/src/lib/chat-landing-git-state.ts (Apache-2.0),
+revision 3647ed983f49b8b62cc4e8617359f93408009c31. tarscase applies it to local Git branches.

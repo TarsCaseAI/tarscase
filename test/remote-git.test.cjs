@@ -61,6 +61,14 @@ test('remote Git reads the selected worktree on demand and isolates owners and v
   git(task.folder, 'add', 'sample.txt');
   await assert.rejects(laptop.remoteGit(desk.id, patch), /刷新/);
   assert.equal((await laptop.remoteGit(desk.id, { op: 'status', scope: { type: 'project', id: project.id } })).branch, 'main');
+  const selection = { op: 'branches', scope: { type: 'project', id: project.id } };
+  git(repo, 'branch', 'feature/remote');
+  const branches = await laptop.remoteGit(desk.id, selection);
+  assert.ok(branches.names.includes('feature/remote'));
+  assert.equal(branches.current, 'main');
+  assert.equal('folder' in branches, false);
+  await assert.rejects(other.remoteGit(desk.id, selection));
+  await assert.rejects(laptop.remoteGit(desk.id, { op: 'branches', scope }));
   await assert.rejects(other.remoteGit(desk.id, { op: 'status', scope }));
   await assert.rejects(laptop.remoteGit(desk.id, { op: 'stage', scope }));
   clearInterval(tick);
