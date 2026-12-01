@@ -13,9 +13,9 @@
     "start": "electron .",
     "test": "node --test test/*.test.cjs",
     "build:win": "electron-builder --win nsis --x64 --publish never",
-    "pretest": "node build/guard.cjs && node build/codex.cjs",
-    "prestart": "node build/guard.cjs && node build/codex.cjs",
-    "prebuild:win": "node build/guard.cjs && node build/codex.cjs",
+    "pretest": "node build/guard.cjs && node build/codex.cjs && node build/agents.cjs",
+    "prestart": "node build/guard.cjs && node build/codex.cjs && node build/agents.cjs",
+    "prebuild:win": "node build/guard.cjs && node build/codex.cjs && node build/agents.cjs --stage",
     "release:win": "npm test && npm run build:win && node build/installer-check.cjs",
     "maintenance": "node src/maintenance.cjs",
     "postbuild:win": "tar.exe -a -cf dist/tarscase-machine-directory.zip -C server directory.cjs package.json package-lock.json README.md && node build/checksums.cjs"
@@ -31,7 +31,17 @@
   "build": {
     "appId": "dev.simpledavid.tarscase.studio",
     "productName": "tarscase",
+    "protocols": [{ "name": "tarscase 会话", "schemes": ["tarscase"] }],
     "extraResources": [
+      {
+        "from": "build/agent-distribution/node_modules",
+        "to": "agents/node_modules",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "build/agents/node-LICENSE",
+        "to": "legal/agent-node-LICENSE"
+      },
       {
         "from": "LICENSE",
         "to": "legal/LICENSE"
@@ -91,6 +101,7 @@
     "@agentclientprotocol/sdk": "2.12.0",
     "diff": "9.0.0",
     "markdown-it": "15.0.3",
+    "smol-toml": "1.9.1",
     "zod": "4.6.7"
   }
 }
