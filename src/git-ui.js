@@ -30,7 +30,7 @@ const gitSidebar = (() => {
   }
   function setLocked(value) {
     locked = value;
-    const disabled = locked || !view?.editable;
+    const disabled = locked || !!scope?.device || !view?.editable;
     for (const b of $('previewPatch').querySelectorAll('button'))
       b.disabled = disabled;
     if ($('gitWrite').disabled !== disabled) {
@@ -39,12 +39,12 @@ const gitSidebar = (() => {
         b.disabled = disabled;
     }
     $('commitIndex').disabled =
-      !$('gitMessage').value.trim() || !view?.files.some((f) => f.staged);
+      disabled || !$('gitMessage').value.trim() || !view?.files.some((f) => f.staged);
     for (const id of ['pushBranch', 'createPr'])
       $(id).disabled = disabled || view?.version.branch === '(detached)';
   }
   function mutate(change, commit = false) {
-    if (!view || locked || !view.editable) return;
+    if (!view || scope?.device || locked || !view.editable) return;
     const target = scope,
       version = view.version;
     action(async () => {
@@ -87,7 +87,7 @@ const gitSidebar = (() => {
     const all = stage ? '全部暂存' : '全部取消暂存';
     const bulk = indexButton(all, all, null, stage);
     bulk.className = 'git-bulk';
-    container.append(bulk);
+    if (!scope.device) container.append(bulk);
     for (const f of entries.slice(0, limits[group])) {
       const row = document.createElement('div');
       row.className = 'git-file';
@@ -102,11 +102,8 @@ const gitSidebar = (() => {
       name.className = 'git-file-name';
       name.title = name.textContent;
       const op = stage ? '暂存 ' : '取消暂存 ';
-      row.append(
-        code,
-        name,
-        indexButton(stage ? '＋' : '−', op + f.path, f.path, stage),
-      );
+      row.append(code, name);
+      if (!scope.device) row.append(indexButton(stage ? '＋' : '−', op + f.path, f.path, stage));
       container.append(row);
     }
     if (entries.length > limits[group]) {
@@ -117,7 +114,7 @@ const gitSidebar = (() => {
       container.append(more);
     }
   }
-  async function preview(file, area) {
+  async function preview(file, area, refreshStatus = false) {
     const generation = ++previewNumber;
     const target = scope;
     $('previewTitle').textContent = file;
@@ -131,12 +128,12 @@ const gitSidebar = (() => {
         target === scope &&
         $('filePreview').open
       )
-        await preview(file, area);
+        await preview(file, area, true);
       else if (target === scope) await refresh();
     }
     $('refreshPreview').onclick = reload;
     $('previewPatch').textContent = '正在读取差异…';
-    await refresh();
+    if (refreshStatus || !target.device || !view) await refresh();
     if (
       generation !== previewNumber ||
       target !== scope ||
@@ -153,7 +150,9 @@ const gitSidebar = (() => {
     }
     const version = view.version;
     try {
-      const patch = await api.filePatch(target, version, file, area);
+      const patch = target.device
+        ? await remoteRead(target, { op: 'patch', version, file, area })
+        : await api.filePatch(target, version, file, area);
       if (generation !== previewNumber) return;
       const hunkAt = new Map(patch.hunks.map((line, i) => [line, i]));
       function applyHunk(ordinal) {
@@ -223,7 +222,7 @@ const gitSidebar = (() => {
     if (!$('filePreview').open) previewNumber++;
   };
   async function openPublish(pr) {
-    if (!view || !scope || locked) return;
+    if (!view || !scope || scope.device || locked) return;
     const draft = {
       scope,
       version: view.version,
@@ -396,7 +395,7 @@ const gitSidebar = (() => {
     return row;
   }
   async function moreHistory() {
-    if (!view || loading || historyCount >= view.count) return;
+    if (!view || scope?.device || loading || historyCount >= view.count) return;
     const request = historyVersion;
     loading = true;
     $('moreHistory').disabled = true;
@@ -423,6 +422,7 @@ const gitSidebar = (() => {
     }
   }
   function showTab(next) {
+    if (scope?.device) next = 'changes';
     tab = next;
     const history = next === 'history';
     $('showHistory').setAttribute('aria-pressed', String(history));
@@ -431,14 +431,17 @@ const gitSidebar = (() => {
     $('gitHistory').hidden = !history;
     if (history && !historyCount) moreHistory();
   }
+  function remoteRead({ device, type, id }, query) {
+    return api.remoteGit(device, { ...query, scope: { type, id } });
+  }
   async function refresh() {
     if (!visible || !scope || $('workspaceMain').hidden) return;
     const request = ++reads;
     try {
-      const next = await api.gitPanel(scope);
+      const next = scope.device ? await remoteRead(scope, { op: 'status' }) : await api.gitPanel(scope);
       if (request !== reads) return;
       if (view?.version.head !== next.version.head) resetHistory();
-      view = next;
+      view = scope.device ? { ...next, editable: false } : next;
       error();
       $('gitHint').hidden = true;
       $('gitContent').hidden = false;
@@ -465,10 +468,11 @@ const gitSidebar = (() => {
     }
   }
   function select(target, name) {
-    const next = target ? target.type + '/' + target.id : '';
+    const next = target ? [target.device || 'local', target.type, target.id].join('/') : '';
     label = name;
     if (next !== key) {
       if ($('filePreview').open) $('filePreview').close();
+      if ($('publishDialog').open) $('publishDialog').close();
       if (key) drafts.set(key, $('gitMessage').value);
       scope = target;
       key = next;
@@ -480,7 +484,9 @@ const gitSidebar = (() => {
       $('gitMessage').value = drafts.get(key) || '';
       $('gitContent').hidden = true;
     }
-    $('gitHint').textContent = scope ? '正在读取 Git 状态…' : '未选择本机项目';
+    $('gitWrite').hidden = $('showHistory').hidden = !!scope?.device;
+    document.querySelector('.publish-actions').hidden = !!scope?.device;
+    $('gitHint').textContent = scope ? '正在读取 Git 状态…' : '未选择 Git 项目';
     $('gitHint').hidden = !!view;
     $('refreshGit').disabled = !scope;
     $('gitPanel').hidden = !visible;

@@ -427,9 +427,9 @@ else {
       if (!machines) throw Error('尚未连接设备目录。');
       return machines.dispatch(target, job);
     });
-    bind('remoteReceipt', (_space, id) => {
+    bind('remoteReceipt', (_space, id, localOnly) => {
       if (!machines) throw Error('尚未连接设备目录。');
-      return machines.receipt(id);
+      return machines.receipt(id, localOnly);
     });
     bind('engineProfiles', ({ store }) =>
       engines.kinds.map((id) => engines.profile(store, id)),
@@ -485,6 +485,10 @@ else {
         filters: [{ name: 'CLI', extensions: ['exe'] }],
       });
       return r.canceled ? null : r.filePaths[0];
+    });
+    bind('remoteGit', (_space, device, query) => {
+      if (!machines) throw Error('尚未连接设备目录。');
+      return machines.remoteGit(device, query);
     });
     bind('remoteCatalog', (_space, id) => {
       if (!machines) throw Error('尚未连接设备目录。');

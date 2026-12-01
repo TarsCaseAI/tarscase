@@ -77,12 +77,30 @@ function catalog(input) {
     };
   });
 }
-async function body(req) {
+function gitQuery(data, machine) {
+  const scope = { type: data?.scope?.type, id: id(data?.scope?.id) };
+  const projects = JSON.parse(machine.catalog).filter(p => p.id !== '00000000-0000-4000-8000-000000000000');
+  const found = projects.some(project => scope.type === 'project' && project.id === scope.id ||
+    scope.type === 'task' && project.tasks.some(task => task.id === scope.id));
+  if (!found) reject(404, '找不到远端 Git 工作树。');
+  if (data.op === 'status') return { scope, op: 'status' };
+  if (data.op !== 'patch') reject(400, '不支持的 Git 查询。');
+  if (!['working', 'staged'].includes(data.area)) reject(400, '无效的差异范围。');
+  return {
+    scope, op: 'patch', file: string(data.file, 32768), area: data.area,
+    version: {
+      head: string(data.version?.head, 64),
+      index: string(data.version?.index, 64),
+      branch: string(data.version?.branch, 1024),
+    },
+  };
+}
+async function body(req, limit = 8 * 1024 * 1024) {
   const chunks = [];
   let length = 0;
   for await (const chunk of req) {
     length += chunk.length;
-    if (length > 8 * 1024 * 1024) reject(413, '同步数据过大。');
+    if (length > limit) reject(413, '同步数据过大。');
     chunks.push(chunk);
   }
   try {
@@ -191,6 +209,8 @@ function createDirectory({
   );
   const grant = db.prepare('INSERT OR IGNORE INTO delivery_grants VALUES(?,?)');
   const sessions = new Map();
+  // Git reads live only for the duration of the request from the viewing device.
+  const gitReads = new Map();
   const receiptFor = db.prepare(
     'SELECT * FROM approval_receipts WHERE owner=? AND target=? AND id=?',
   );
@@ -295,6 +315,7 @@ function createDirectory({
           'delivery-grants',
           'diagnostics',
           'history-paging',
+          'remote-git',
         ],
       };
     }
@@ -311,6 +332,43 @@ function createDirectory({
         reject(401, '同步会话已结束。');
     };
     const revoke = url.pathname.match(/^\/v1\/machines\/([0-9a-f]{64})$/);
+    const gitTarget = url.pathname.match(/^\/v1\/machines\/([0-9a-f]{64})\/git$/);
+    if (req.method === 'POST' && gitTarget) {
+      const data = await body(req, 256 * 1024);
+      checkSession();
+      const target = gitTarget[1];
+      const m = machine(owner, target);
+      if (!m.active || now() - m.seen >= 70000) reject(409, '执行机器已离线。');
+      const peer = [...sessions.values()].find(s => s.owner === owner && s.id === target && s.expires > now());
+      if (!peer?.gitReads) reject(409, '请更新执行机器以查看 Git。');
+      const query = gitQuery(data, m);
+      if (gitReads.size >= 256 || [...gitReads.values()].filter(r => r.owner === owner && r.target === target).length >= 4)
+        reject(409, '执行机器正在处理其他 Git 查询，请稍后刷新。');
+      const ticket = randomUUID();
+      let timer;
+      try {
+        const reply = await new Promise(resolve => {
+          gitReads.set(ticket, { owner, target, query, resolve, offered: false });
+          timer = setTimeout(() => resolve({ error: '执行机器未及时响应，请刷新重试。' }), 10000);
+        });
+        checkSession();
+        if (reply.error) reject(409, string(reply.error, 512));
+        return reply.result;
+      } finally {
+        clearTimeout(timer);
+        gitReads.delete(ticket);
+      }
+    }
+    const gitReply = url.pathname.match(/^\/v1\/git-results\/([a-f0-9-]{36})$/);
+    if (req.method === 'POST' && gitReply) {
+      const data = await body(req, 2 * 1024 * 1024);
+      checkSession();
+      const read = gitReads.get(gitReply[1]);
+      if (!read || read.owner !== owner || read.target !== local || !read.offered)
+        reject(404, 'Git 查询已结束。');
+      read.resolve(data);
+      return {};
+    }
     if (req.method === 'PATCH' && revoke) {
       const name = string((await body(req)).name, 100).trim();
       checkSession();
@@ -636,7 +694,17 @@ function createDirectory({
         if (db.isTransaction) db.exec('ROLLBACK');
         throw error;
       }
+      session.gitReads = data.gitReads === true;
+      const queries = [];
+      if (session.gitReads) {
+        for (const [ticket, read] of gitReads) {
+          if (read.owner !== owner || read.target !== local || read.offered) continue;
+          read.offered = true;
+          queries.push({ ticket, query: read.query });
+        }
+      }
       return {
+        gitReads: queries,
         decisions: offer(session, rows, acknowledgements),
         jobs: engines.length
           ? db
@@ -741,6 +809,7 @@ function createDirectory({
   server.closeDirectory = () =>
     new Promise((resolve) => {
       clearInterval(sweep);
+      for (const read of gitReads.values()) read.resolve({ error: '设备目录已关闭。' });
       server.close(() => {
         db.close();
         resolve();

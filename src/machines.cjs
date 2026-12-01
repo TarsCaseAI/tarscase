@@ -117,6 +117,7 @@ class MachineClient {
     this.runner = runner;
     this.engines = engines;
     this.capabilities = [];
+    this.activeGitReads = 0;
     this.revision = 0;
     this.controller = new AbortController();
     this.retryAt = 0;
@@ -427,6 +428,7 @@ class MachineClient {
       turns = this.batch(this.destination);
       const data = {
         name: this.name,
+        gitReads: this.capabilities.includes('remote-git'),
         rename: this.store.getSetting('machine.pendingName') === this.name,
         confirmWaiting: this.capabilities.includes('delivery-grants')
           ? this.store.db
@@ -455,6 +457,11 @@ class MachineClient {
       const result = await this.request('/v1/sync', 'POST', data);
       this.controller.signal.throwIfAborted();
       this.proof();
+      if (data.gitReads) {
+        for (const read of (result.gitReads || []).slice(0, 4)) {
+          if (this.activeGitReads < 4) this.answerGitRead(read).catch(() => {});
+        }
+      }
       for (const r of data.resolved || [])
         this.store.db
           .prepare('DELETE FROM decision_acks WHERE destination=? AND id=?')
@@ -568,10 +575,11 @@ class MachineClient {
     if (row.state === 'failed') throw Error(row.detail);
     return row;
   }
-  receipt(id) {
+  receipt(id, localOnly = false) {
     this.controller.signal.throwIfAborted();
     this.proof();
     const local = this.destination && this.outgoing.get(this.destination, id);
+    if (localOnly) return Promise.resolve(local || null);
     if (local && local.state !== 'waiting') return Promise.resolve(local);
     return this.read('/v1/jobs/' + encodeURIComponent(id));
   }
@@ -668,6 +676,41 @@ class MachineClient {
   }
   catalog(id) {
     return this.read('/v1/machines/' + encodeURIComponent(id));
+  }
+  async remoteGit(device, query) {
+    if (!this.token) await this.sync();
+    if (!this.capabilities.includes('remote-git')) throw Error('请更新设备目录以查看远端 Git。');
+    return this.read('/v1/machines/' + encodeURIComponent(device) + '/git', 'POST', query);
+  }
+  async answerGitRead({ ticket, query }) {
+    this.activeGitReads++;
+    try {
+      let reply;
+      try {
+        const { scope, op } = query;
+        if (!['task', 'project'].includes(scope?.type)) throw Error();
+        const project = scope.type === 'task' ? this.store.task(scope.id).project : scope.id;
+        if (!project || this.store.project(project).removed) throw Error();
+        if (op === 'status') {
+          const status = await this.store.gitPanel(scope);
+          if (Buffer.byteLength(JSON.stringify(status)) > 1024 * 1024)
+            throw Error('更改列表过大，请在执行机器上查看。');
+          reply = { result: { ...status, editable: false } };
+        } else if (op === 'patch') {
+          const patch = await this.store.filePatch(scope, query.version, query.file, query.area);
+          reply = { result: { text: patch.text, truncated: patch.truncated, hunks: [] } };
+        } else throw Error();
+      } catch (error) {
+        // Git stderr may include absolute paths from the executing machine.
+        reply = { error: ['更改列表过大，请在执行机器上查看。', '文件状态已变化，请刷新后重试。'].includes(error.message)
+          ? error.message : '无法读取目标工作树，请在执行机器上检查后刷新。' };
+      }
+      this.controller.signal.throwIfAborted();
+      this.proof();
+      await this.request('/v1/git-results/' + encodeURIComponent(ticket), 'POST', reply);
+    } finally {
+      this.activeGitReads--;
+    }
   }
   activityPath(device, task) {
     return (

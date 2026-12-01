@@ -46,6 +46,7 @@ const channels = [
   'saveEngine',
   'chooseEngineFile',
   'remoteCatalog',
+  'remoteGit',
   'remoteTurns',
   'remoteActivity',
   'remoteDecision',
