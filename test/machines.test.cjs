@@ -14,6 +14,23 @@ const {
 function setup() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tarscase-machines-'));
 }
+test('pending deliveries retain the composer project after upgrading and clearing the message body', async (t) => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { RemoteOutbox } = require('../src/remote-outbox.cjs');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const project = randomUUID(), id = randomUUID(), target = randomBytes(32).toString('hex');
+  db.exec(`CREATE TABLE outgoing_jobs(destination TEXT,id TEXT,target TEXT,task TEXT,digest TEXT,
+    payload TEXT,state TEXT,detail TEXT,created INTEGER,PRIMARY KEY(destination,id))`);
+  db.prepare('INSERT INTO outgoing_jobs VALUES(?,?,?,?,?,?,?,?,?)').run(
+    'dir', id, target, id, 'digest', JSON.stringify({ project, prompt: 'existing draft' }), 'unconfirmed', '', 1);
+  const outbox = new RemoteOutbox(db);
+  await outbox.reconcile('dir', [{ id, state: 'waiting' }]);
+  const row = new RemoteOutbox(db).list('dir')[0];
+  assert.equal(row.state, 'waiting');
+  assert.equal(row.project, project);
+  assert.equal(row.preview, null);
+});
 test('switching accounts while an engine runs preserves its result and holds its queued input', async (t) => {
   const { setTimeout: delay } = require('node:timers/promises');
   const dir = setup(),

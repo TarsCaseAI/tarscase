@@ -152,7 +152,10 @@ const sidebarMenu = (() => {
   }
   async function follow(url) {
     const dest = await api.locateConversation(url);
-    if (dest.device) return showRemote(dest.device, dest.group, dest.remoteTask);
+    if (dest.device) {
+      if (!projects.length && !chats.length && !remoteView) await listTasks(null, null);
+      return showRemote(dest.device, dest.group, dest.remoteTask);
+    }
     archivedOnly = dest.archived;
     if (dest.unread) await api.setTaskFlag(dest.id, 'unread', false);
     return listTasks(dest.id, dest.project);

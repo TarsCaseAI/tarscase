@@ -126,7 +126,7 @@ const remoteActivity = (() => {
   }
   async function refresh() {
     const view = remoteView;
-    if (!view || view.loadingActivity || view.sending) return;
+    if (!view?.task || view.loadingActivity || view.sending) return;
     const choice = view.choice;
     view.loadingActivity = true;
     try {

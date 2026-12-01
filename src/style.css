@@ -811,6 +811,9 @@ body:has(#gitPanel:not([hidden])) .workspace-toolbar { padding-right: 10px; }
 }
 .composer-icon svg,
 #permissionInfo svg,
+#remoteEngineChip { margin-left: auto; }
+#remoteFeedback { padding: 6px 10px; color: var(--muted); font-size: 12px; }
+.composer-dock.remote :is(#firstOpen, #projectChip, #branchChip, #composerSettings, #composerAdd, #composerPermissions, #modelSwitch, #pairBadge, #codexUsageButton) { display: none; }
 .context-row svg {
   width: 16px;
   height: 16px;

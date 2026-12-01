@@ -8,7 +8,14 @@ class RemoteOutbox {
     db.exec(`CREATE TABLE IF NOT EXISTS outgoing_jobs(
       destination TEXT NOT NULL,id TEXT NOT NULL,target TEXT NOT NULL,task TEXT NOT NULL,
       digest TEXT NOT NULL,payload TEXT,state TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',
-      created INTEGER NOT NULL, PRIMARY KEY(destination,id))`);
+      created INTEGER NOT NULL, project TEXT, PRIMARY KEY(destination,id))`);
+    if (!db.prepare('PRAGMA table_info(outgoing_jobs)').all().some(column => column.name === 'project')) {
+      db.exec(`SAVEPOINT outbox_project;
+        ALTER TABLE outgoing_jobs ADD COLUMN project TEXT;
+        UPDATE outgoing_jobs SET project=coalesce(json_extract(payload,'$.project'),'00000000-0000-4000-8000-000000000000')
+        WHERE payload IS NOT NULL;
+        RELEASE outbox_project`);
+    }
   }
   save(destination, target, job) {
     if (
@@ -40,7 +47,7 @@ class RemoteOutbox {
     if (existing) return existing.id;
     this.db
       .prepare(
-        "INSERT INTO outgoing_jobs(destination,id,target,task,digest,payload,state,created) VALUES(?,?,?,?,?,?,'unconfirmed',?)",
+        "INSERT INTO outgoing_jobs(destination,id,target,task,digest,payload,state,created,project) VALUES(?,?,?,?,?,?,'unconfirmed',?,?)",
       )
       .run(
         destination,
@@ -50,6 +57,7 @@ class RemoteOutbox {
         digest,
         payload,
         Date.now(),
+        job.project ?? '00000000-0000-4000-8000-000000000000',
       );
     return job.id;
   }
@@ -65,7 +73,7 @@ class RemoteOutbox {
       .prepare(
         `SELECT id,target,task,state,detail,created,
       substr(json_extract(payload,'$.prompt'),1,80) AS preview,
-      json_extract(payload,'$.project') AS project FROM outgoing_jobs
+      project FROM outgoing_jobs
       WHERE destination=? ORDER BY state='unconfirmed' DESC, created DESC,rowid DESC LIMIT 50`,
       )
       .all(destination);

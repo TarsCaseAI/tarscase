@@ -27,14 +27,15 @@ const drafts = new Map();
 let projects = [];
 let chats = [];
 let draftKey = 'new:chat';
+let navigationVersion = 0;
 const collapsedProjects = new Set();
 const basename = (folder) => folder.split(/[\\/]/).pop() || folder;
 let archivedOnly = false;
 const projectName = project => project.name || basename(project.folder);
 function showMachineName(name) {
   $('machineName').textContent = name;
-  $('composerMachine').textContent = name;
-  $('composerDevice').title = name + ' · 管理机器';
+  $('composerMachine').textContent = remoteView?.name || name;
+  $('composerDevice').title = $('composerMachine').textContent + ' · 选择机器';
 }
 function errorText(e) {
   return String(e.message || e).replace(
@@ -182,7 +183,7 @@ function controls() {
     integrating ||
     pairLocked ||
     (!$('prompt').value.trim() && !chatImages.count());
-  $('composerAdd').disabled = busy || !!closed;
+  $('composerAdd').disabled = busy || !!closed || !!remoteView;
   $('runEngine').disabled = busy || !!closed || task?.lastModel != null || $('pairEnabled').checked;
   $('modelSwitch').disabled = busy || !!closed;
   $('composerPermissions').disabled = busy || !!closed;
@@ -198,6 +199,7 @@ function controls() {
   $('baseBranch').disabled = !!task || busy;
   $('projectChoice').disabled = busy;
   $('releaseTree').hidden = !task?.archived || !task.project || !!remoteView;
+  if (remoteView) deviceSettings.composerControls(remoteView);
   if (!task) return;
   $('archive').textContent = task.archived ? '恢复任务' : '归档';
   $('archive').disabled = busy || running || integrating || pairPanel.active(pairState);
@@ -323,13 +325,16 @@ async function listTurns(more = false) {
   if (selectedRun) $('turns').value = selectedRun;
 }
 async function listTasks(wanted = null, projectId = project?.id, submission = null) {
+  const version = ++navigationVersion;
+  const navigation = await api.navigation(archivedOnly);
+  if (version !== navigationVersion) return;
   remoteView = null;
   $('remoteActivity').hidden = true;
-  document.querySelector('.composer-dock').hidden = false;
+  document.querySelector('.composer-dock').classList.remove('remote');
+  for (const id of ['remoteFeedback', 'remoteEngineChip', 'remoteProjectChip']) $(id).hidden = true;
   document.querySelector('.tabs').hidden = false;
   $('rename').hidden = false;
   $('archive').hidden = false;
-  const navigation = await api.navigation(archivedOnly);
   $('worktreeRecovery').textContent = navigation.recoveryNotice || '';
   $('worktreeRecovery').hidden = !navigation.recoveryNotice;
   projects = navigation.projects;
@@ -338,22 +343,7 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
   project = projects.find((p) => p.id === projectId);
   const next = (project?.tasks ?? chats).find((t) => t.id === wanted);
   const key = next?.id ?? 'new:' + (project?.id || 'chat');
-  if (key !== draftKey) {
-    $('pairEnabled').checked = false;
-    if (submission?.creation && !$('prompt').value) drafts.delete(draftKey);
-    else
-      drafts.set(draftKey, {
-        text: $('prompt').value,
-        permission: permissionMode(),
-        agent: task && task.lastModel == null ? $('runEngine').value : undefined,
-      });
-    draftKey = key;
-    const draft = drafts.get(key);
-    $('prompt').value = draft?.text || '';
-    showPermissionMode(draft?.permission ?? submission?.permission);
-    $('approvalBox').hidden = true;
-    chatImages.select(key);
-  }
+  selectDraft(key, submission);
   if (project && (next?.id !== task?.id || wanted == null))
     collapsedProjects.delete(project.id);
   if (next?.id !== task?.id) {
@@ -369,6 +359,7 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
     runInfo = null;
     if (next?.reviewed) {
       const snapshot = await api.savedReview(next.id);
+      if (version !== navigationVersion) return;
       reviewedHere = snapshot.tip;
       diff = snapshot.diff;
       tab = 'diff';
@@ -382,7 +373,6 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
   document.querySelector('.task-header').hidden = !task;
   $('pairBadge').hidden = !$('pairEnabled').checked;
   $('headerNewTask').hidden = false;
-  $('remoteContinue').hidden = true;
   $('runEngine').value = task
     ? (task.lastModel == null && drafts.get(key)?.agent) || task.engine
     : $('pairEnabled').checked ? 'codex' : engineSettings.preferred();
@@ -454,17 +444,45 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
   if (tab === 'log') await listTurns();
   await refreshOutput();
 }
-async function showRemote(device, group, remoteTask) {
-  await listTasks(null, null);
-  remoteView = { device: device.id, task: remoteTask.id, group, remoteTask };
+function selectDraft(key, submission) {
+  if (key === draftKey) return;
+  if (submission?.creation && !$('prompt').value) drafts.delete(draftKey);
+  else drafts.set(draftKey, {
+    text: $('prompt').value,
+    permission: permissionMode(),
+    agent: draftKey.startsWith('remote/') ? $('remoteEngine').value :
+      task && task.lastModel == null ? $('runEngine').value : undefined,
+  });
+  draftKey = key;
+  const draft = drafts.get(key);
+  $('prompt').value = draft?.text || '';
+  $('pairEnabled').checked = false;
+  showPermissionMode(draft?.permission ?? submission?.permission);
+  $('approvalBox').hidden = true;
+  chatImages.select(key);
+}
+function showRemote(device, group, remoteTask = null) {
+  ++navigationVersion;
+  const key = ['remote', device.id, group.id, remoteTask?.id || 'new'].join('/');
+  selectDraft(key);
+  remoteView = { key, device: device.id, name: device.name || '远端机器', task: remoteTask?.id, group, remoteTask };
+  project = task = pairState = runInfo = selectedRun = reviewedHere = outputCursor = null;
+  running = false;
+  queuedInputs = [];
+  pendingView.render(null);
+  tab = 'chat';
+  machineBrowser.reveal(device.id, group, remoteTask);
+  deviceSettings.selectComposer(remoteView, device);
   codexUsagePanel.select(null);
   $('newTask').removeAttribute('aria-current');
-  $('empty').hidden = true;
-  $('details').hidden = false;
-  document.querySelector('.task-header').hidden = false;
+  $('empty').hidden = !!remoteTask;
+  $('details').hidden = !remoteTask;
+  document.querySelector('.task-header').hidden = !remoteTask;
   $('headerNewTask').hidden = true;
   $('backToChat').hidden = true;
-  document.querySelector('.composer-dock').hidden = true;
+  document.querySelector('.composer-dock').classList.add('remote');
+  $('remoteActivity').hidden = true;
+  $('worktreeRecovery').hidden = true;
   for (const id of [
     'rename',
     'archive',
@@ -477,18 +495,20 @@ async function showRemote(device, group, remoteTask) {
   document.querySelector('.tabs').hidden = true;
   $('taskActions').hidden = true;
   pairPanel.render(null);
-  $('detailTitle').textContent = remoteTask.title;
-  $('detailTitle').title = remoteTask.title;
+  $('detailTitle').textContent = $('detailTitle').title = remoteTask?.title || '';
   $('detailTitle').classList.remove('running');
-  machineBrowser.remoteControls(device);
+  deviceSettings.updateDevice(remoteView, device);
+  const git = group.id !== deviceSettings.general &&
+    { device: device.id, type: remoteTask ? 'task' : 'project', id: remoteTask?.id || group.id };
+  gitSidebar.select(git, remoteView.name + ' · ' + (remoteTask?.title || group.name) + ' · 只读');
   $('chat').hidden = false;
-  timelineView.select({
+  timelineView.select(remoteTask ? {
     key: 'remote/' + device.id + '/' + remoteTask.id,
     load: (before) => api.remoteTurns(device.id, remoteTask.id, before),
-  });
+  } : null);
   renderSidebar();
-  await timelineView.refresh();
-  await remoteActivity.refresh();
+  timelineView.refresh();
+  remoteActivity.refresh();
 }
 async function loadBranches() {
   const projectId = project.id;
@@ -756,7 +776,9 @@ async function sendMessage() {
 $('prompt').oninput = controls;
 $('composer').onsubmit = (e) => {
   e.preventDefault();
-  if (!$('run').disabled) action(sendMessage);
+  if ($('run').disabled) return;
+  if (remoteView) deviceSettings.send(remoteView);
+  else action(sendMessage);
 };
 $('prompt').onkeydown = (e) => {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229)

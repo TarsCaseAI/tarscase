@@ -89,8 +89,8 @@ if (!process.send)
           )
           .toString('base64'),
       );
-    if (role === 'A' && !s.projects().length) {
-      const repo = file('git-project');
+    if ((role === 'A' || !process.env.TARSCASE_PEER_ASAR) && !s.projects().length) {
+      const repo = file(role === 'A' ? 'git-project' : 'peer-project');
       fs.mkdirSync(repo, { recursive: true });
       const git = (...args) =>
         require('node:child_process').execFileSync(
@@ -228,6 +228,34 @@ app.on('browser-window-created', (_, win) =>
           history.map((r) => r.id),
           [fs.readFileSync(file('submitted'), 'utf8')],
         );
+        if (!process.env.TARSCASE_PEER_ASAR) {
+          await wait('read-only remote worktree', () => js("$('workingFiles').textContent.includes('peer.txt') && $('gitScope').textContent.includes('B')"));
+          assert.ok(await js("!$('pushBranch').checkVisibility() && !$('gitWrite').checkVisibility() && !$('showHistory').checkVisibility() && !$('workingFiles').querySelector('[data-index-action]')"));
+          await js("$('workingFiles').querySelector('.git-file-name').click()");
+          await wait('on-demand remote patch', () => js("$('previewPatch').textContent.includes('+remote file')"));
+          await js("$('closePreview').click()");
+          mark('request-offline');
+          await wait('offline composer', async () => {
+            await js('machineBrowser.refresh(true)');
+            return js("$('dispatchStatus').textContent.includes('离线') && !$('prompt').readOnly");
+          });
+          assert.ok(await js("$('conversationTurns').textContent.includes('QA task completed')"));
+          await js("$('prompt').value='continue after reconnect';controls();$('composer').requestSubmit()");
+          assert.ok(await js("$('run').disabled && $('prompt').value==='continue after reconnect'"));
+          mark('request-online');
+          await wait('online composer', async () => {
+            await js('machineBrowser.refresh(true)');
+            return js("!$('run').disabled && $('prompt').value==='continue after reconnect'");
+          });
+          const originalTask = await js('remoteView.task');
+          await js("$('composer').requestSubmit()");
+          await wait('continuation on original machine', async () => {
+            await js('timelineView.refresh()');
+            return js("$('conversationTurns').textContent.includes('continue after reconnect') && !$('prompt').value");
+          });
+          assert.equal(await js('remoteView.task'), originalTask);
+          assert.equal(fs.readFileSync(file('effects'), 'utf8'), 'onceonce');
+        }
         await js("$('newTask').click()");
         await wait('new local chat', () => js('!busy && !task && !remoteView'));
         const compose = () =>
@@ -388,7 +416,8 @@ app.on('browser-window-created', (_, win) =>
         );
         mark(
           'verified',
-          'Verified agent locking and in-thread model switches for project and ordinary chats. Sidebar actions, deep links, retries, Git review and merge passed.',
+          'Verified remote composer drafts and delivery recovery, local model switches, sidebar actions and Git review/merge.' +
+            (process.env.TARSCASE_PEER_ASAR ? ' Existing peer build passed.' : ' Remote Git diffs and offline-to-online continuation passed.'),
         );
         app.quit();
         return;
@@ -416,6 +445,14 @@ app.on('browser-window-created', (_, win) =>
           fs.existsSync(file('wake-verified')),
         );
         mark('ready');
+        if (!process.env.TARSCASE_PEER_ASAR) {
+          await wait('offline requested', () => fs.existsSync(file('request-offline')));
+          await js("$('deviceUrl').value=''; $('saveDevice').click()");
+          await wait('disconnected', () => js("$('deviceStatus').textContent.includes('仅本机')"));
+          await wait('online requested', () => fs.existsSync(file('request-online')));
+          await js("$('deviceUrl').value=" + JSON.stringify(process.env.QA_URL) + "; $('saveDevice').click()");
+          await wait('reconnected', () => js("$('deviceStatus').textContent.includes('已连接')"));
+        }
         await wait('remote run verified', () =>
           fs.existsSync(file('verified')),
         );
@@ -430,9 +467,26 @@ app.on('browser-window-created', (_, win) =>
       await js(
         "[...$('deviceList').querySelectorAll('button')].find(b=>b.textContent==='新建任务').click()",
       );
-      await wait('composer', () => js("$('remoteDialog').open && !busy"));
+      await wait('remote main composer', () => js("!!remoteView && $('prompt').checkVisibility() && !$('machineSettings').open && !busy"));
+      await js("$('prompt').value='remote draft'; $('newTask').click()");
+      await wait('separate local draft', () => js("!busy && !remoteView && $('prompt').value === ''"));
+      await js("$('prompt').value='local draft'; $('composerDevice').click()");
+      await wait('machine selector', () => js("$('sidebarMenu').matches(':popover-open') && !busy"));
+      await js("[...$('sidebarMenu').querySelectorAll('button')].find(b=>b.textContent==='B · 在线').click()");
+      await wait('restored remote draft', () => js("!busy && !!remoteView && $('prompt').value === 'remote draft'"));
+      if (!process.env.TARSCASE_PEER_ASAR) {
+        await wait('remote projects', () => js("$('remoteProject').options.length > 1"));
+        const changeProject = index => js("$('remoteProject').selectedIndex=" + index + ";$('remoteProject').dispatchEvent(new Event('change'))");
+        await changeProject(1);
+        await wait('separate project draft', () => js("!busy && remoteView.group.name==='peer-project' && $('prompt').value===''"));
+        await js("$('prompt').value='project draft'");
+        await changeProject(0);
+        await wait('ordinary remote draft', () => js("!busy && $('prompt').value==='remote draft'"));
+        await changeProject(1);
+        await wait('restored project draft', () => js("!busy && $('prompt').value==='project draft'"));
+      }
       await js(
-        "$('remotePrompt').value='QA recovery';$('remoteEngine').value='claude';$('sendRemote').click()",
+        "$('prompt').value='QA recovery';$('remoteEngine').value='claude';controls();$('composer').requestSubmit()",
       );
       await wait('durable message', () =>
         js("$('dispatchStatus').textContent.includes('已保存在本机')"),

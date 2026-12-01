@@ -248,8 +248,9 @@ const engineSettings = (() => {
 
 const deviceSettings = (() => {
   const general = '00000000-0000-4000-8000-000000000000';
-  let state = { devices: [] },
-    draft = null;
+  const ordinary = { id: general, name: '普通对话', tasks: [] };
+  let state = { devices: [] };
+  const deliveries = new Map(), dismissed = new Set();
   function button(text, fn) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -257,22 +258,17 @@ const deviceSettings = (() => {
     b.onclick = () => action(fn);
     return b;
   }
-  async function showResult(device, taskId) {
-    const groups = await api.remoteCatalog(device.id);
+  async function findResult(device, taskId) {
+    const groups = await api.remoteCatalog(device);
     for (const group of groups) {
       const task = group.tasks.find((t) => t.id === taskId);
-      if (task) {
-        $('remoteDialog').close();
-        $('machineSettings').close();
-        $('accountDialog').close();
-        await showRemote(device, group, task);
-        return true;
-      }
+      if (task) return { group, task };
     }
-    return false;
+    return null;
   }
   function render(next) {
     state = next;
+    if (remoteView) resumeDelivery(remoteView);
     if (!$('machineSettings').open) return;
     $('deviceList').replaceChildren(
       ...state.devices.map((device) => {
@@ -328,8 +324,14 @@ const deviceSettings = (() => {
         if (device && item.state === 'accepted')
           row.append(
             button('打开对话', async () => {
-              if (!(await showResult(device, item.task)))
+              const result = await findResult(device.id, item.task);
+              if (!result) {
                 $('deviceStatus').textContent = '对话正在同步，请稍后重试。';
+                return;
+              }
+              $('machineSettings').close();
+              $('accountDialog').close();
+              await showRemote(device, result.group, result.task);
             }),
           );
         row.append(button('导出诊断', () => api.exportDiagnostics(item.id)));
@@ -353,6 +355,7 @@ const deviceSettings = (() => {
       'device-revoke': '撤销设备',
       'delivery-grants': '投递核对',
       diagnostics: '跨机诊断',
+      'remote-git': '远端 Git',
     };
     const supported = report.directory.map((k) => features[k]).filter(Boolean);
     const engineReport = Object.entries(report.engines)
@@ -396,8 +399,17 @@ const deviceSettings = (() => {
         )
         .join(' · ');
     });
-  $('manageMachines').onclick = $('composerDevice').onclick = () =>
-    action(open);
+  $('manageMachines').onclick = () => action(open);
+  $('composerDevice').setAttribute('aria-haspopup', 'menu');
+  $('composerDevice').onclick = () => {
+    const peers = state.devices.filter(d => d.id !== state.localId);
+    if (!peers.length) return action(open);
+    sidebarMenu.open($('composerDevice'), [
+      [($('machineName').textContent || '本机') + ' · 本机', 'device', () => listTasks(null, null)],
+      ...peers.map(d => [d.name + ' · ' + (d.online ? '在线' : d.online === false ? '离线' : '状态未知'), 'device', () => openRemote(d)]),
+      null, ['管理机器', 'device', open],
+    ]);
+  };
   $('machineForm').onsubmit = async (event) => {
     event.preventDefault();
     $('saveDevice').disabled = true;
@@ -421,115 +433,159 @@ const deviceSettings = (() => {
       $('saveDevice').disabled = false;
     }
   };
-  async function openRemote(device, group, existing) {
-    const [groups, directory] = await Promise.all([
-      api.remoteCatalog(device.id),
-      api.machineDirectory(),
-    ]);
-    const prior = directory.outbox?.find(
-      (row) =>
-        row.state === 'unconfirmed' &&
-        row.target === device.id &&
-        (existing
-          ? row.task === existing.id
-          : row.task === row.id &&
-            (!group ||
-              row.project === (group.id === general ? null : group.id))),
-    );
-    draft = { device, existing, group, request: null };
-    $('remoteTitle').textContent = existing ? '继续远程任务' : '新建远程任务';
-    $('remoteDestination').textContent =
-      existing ? device.name + ' · ' + existing.title : device.name;
-    $('remoteProject').replaceChildren(
-      new Option('普通对话', ''),
-      ...groups
-        .filter((p) => p.id !== general)
-        .map((p) => new Option(p.name, p.id)),
-    );
-    $('remoteProject').value = group && group.id !== general ? group.id : '';
-    $('remoteEngine').replaceChildren(
-      ...device.engines.map((id) => new Option(engineNames[id], id)),
-    );
-    if (existing) $('remoteEngine').value = existing.engine || 'codex';
-    $('remoteProject').disabled = $('remoteEngine').disabled = !!existing;
-    $('remotePrompt').value = '';
-    $('remotePrompt').readOnly = false;
-    $('sendRemote').disabled = false;
-    $('dispatchStatus').textContent = '';
-    $('newRemoteRequest').hidden = !prior;
-    if (prior) {
-      $('sendRemote').disabled = true;
-      $('remotePrompt').readOnly = true;
-      $('dispatchStatus').textContent =
-        '上次发送仍在核对回执：' +
-        (prior.preview || prior.id) +
-        '。进度可在「我的机器」查看。';
-    }
-    $('newRemoteRequest').onclick = () => {
-      $('newRemoteRequest').hidden = true;
-      $('sendRemote').disabled = false;
-      $('remotePrompt').readOnly = false;
-      $('dispatchStatus').textContent = '';
-      $('remotePrompt').focus();
-    };
-    $('remoteDialog').showModal();
-    $('remotePrompt').focus();
+  function openRemote(device, group = ordinary) {
+    $('machineSettings').close();
+    $('accountDialog').close();
+    showRemote(device, group);
+    $('prompt').focus();
   }
-  $('remoteDialog').onclose = () => {
-    draft = null;
-  };
-  $('remoteForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const d = draft;
-    if (!d) return;
-    const prompt = $('remotePrompt').value.trim();
-    if (!prompt) return;
-    const body = {
-      engine: $('remoteEngine').value,
-      project: $('remoteProject').value || null,
-      task: d.existing?.id || null,
-      prompt,
-    };
-    const fingerprint = JSON.stringify(body);
-    if (d.request?.fingerprint !== fingerprint)
-      d.request = { id: crypto.randomUUID(), fingerprint };
-    $('sendRemote').disabled = true;
-    $('dispatchStatus').textContent = '正在发送…';
-    try {
-      const { id, task, state } = await api.remoteDispatch(d.device.id, {
-        ...body,
-        id: d.request.id,
-      });
-      if (d !== draft) return;
-      $('remotePrompt').readOnly = true;
-      $('remoteProject').disabled = $('remoteEngine').disabled = true;
-      $('dispatchStatus').textContent =
-        state === 'unconfirmed'
-          ? '已保存在本机，恢复连接后会核对回执。可在「我的机器」查看进度。'
-          : '已发送，等待目标机器接收。也可在「我的机器」查看进度。';
-      for (let n = 0; n < 35 && d === draft; n++) {
-        const item = await api.remoteReceipt(id);
-        if (d !== draft) return;
-        if (item.state === 'failed') {
-          d.request = null;
-          throw Error(item.detail);
-        }
-        if (item.state === 'accepted' && (await showResult(d.device, task)))
-          return;
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
-    } catch (err) {
-      if (d !== draft) return;
-      $('dispatchStatus').textContent = errorText(err);
-      if ($('remotePrompt').readOnly && d.request) {
-        $('dispatchStatus').textContent += '。可在「我的机器」核对这次请求。';
-        return;
-      }
-      d.request = null;
-      $('sendRemote').disabled = false;
-      $('remotePrompt').readOnly = false;
-      $('remoteEngine').disabled = $('remoteProject').disabled = !!d.existing;
+  function selectOptions(select, options, chosen) {
+    const entries = Array.from(options);
+    if (select.length !== entries.length || entries.some(([id, name], i) =>
+      select.options[i].value !== id || select.options[i].text !== name))
+      select.replaceChildren(...entries.map(([id, name]) => new Option(name, id)));
+    if (chosen && select.value !== chosen) select.value = chosen;
+  }
+  function projectOptions(view, groups) {
+    const options = new Map([ordinary, ...(groups || []), view.group].map(g => [g.id, g.name]));
+    selectOptions($('remoteProject'), options, view.group.id);
+  }
+  function selectComposer(view, device) {
+    $('remoteEngineChip').hidden = $('remoteProjectChip').hidden = false;
+    const groups = machineBrowser.groups(device.id);
+    projectOptions(view, groups);
+    resumeDelivery(view);
+  }
+  function resumeDelivery(view) {
+    const prior = deliveries.get(view.key) || state.outbox?.find(row =>
+      ['unconfirmed', 'waiting'].includes(row.state) && row.target === view.device &&
+      !dismissed.has(row.id) && (view.task ? row.task === view.task :
+        row.task === row.id && row.project === view.group.id));
+    if (prior) {
+      deliveries.set(view.key, prior);
+      watch(view, prior);
     }
+  }
+  function updateDevice(view, device) {
+    view.peer = device;
+    const ids = new Set(device?.engines || []);
+    const chosen = view.remoteTask?.engine || view.engine || drafts.get(view.key)?.agent;
+    if (chosen) ids.add(chosen);
+    const options = Array.from(ids, id => [id, engineNames[id] || id]);
+    selectOptions($('remoteEngine'), options, chosen || options[0]?.[0]);
+    view.engine = $('remoteEngine').value || chosen;
+    if (device?.name) view.name = device.name;
+    $('composerMachine').textContent = view.name;
+    $('composerDevice').title = view.name + ' · 选择机器';
+    $('target').textContent = view.name + ' / ' + view.group.name;
+    controls();
+  }
+  function composerControls(view) {
+    const delivery = deliveries.get(view.key);
+    const closed = view.remoteTask && (view.remoteTask.archived || !['open', 'review'].includes(view.remoteTask.state));
+    const unavailable = view.missing ? '此项目已从执行机器移除' :
+      !view.peer?.online ? (view.peer?.online === false ? '执行机器离线' : '正在等待设备连接') :
+      !view.peer.engines?.includes($('remoteEngine').value) ? '执行机器尚未配置此引擎' : '';
+    const progress = { sending: '正在发送…', waiting: '已发送，等待执行机器接收。',
+      unconfirmed: '已保存在本机，恢复连接后会核对回执。', accepted: '机器已接收，正在同步对话。' };
+    const status = view.issue || (delivery && progress[delivery.state]) ||
+      (closed ? '此远端任务已结束。' : unavailable && unavailable + '，可继续编辑草稿。');
+    $('dispatchStatus').textContent = status || '';
+    $('remoteFeedback').hidden = !status;
+    $('newRemoteRequest').hidden = !delivery || delivery.state === 'sending';
+    $('remoteProject').disabled = !!view.task || busy;
+    $('remoteEngine').disabled = !!view.task || !!delivery || busy;
+    $('prompt').readOnly = !!closed || !!delivery || busy;
+    $('run').disabled = busy || !!closed || !!delivery || !!unavailable || !$('prompt').value.trim();
+    $('run').title = '发送到 ' + view.name;
+    $('run').setAttribute('aria-label', $('run').title);
+  }
+  $('remoteProject').onchange = () => {
+    const view = remoteView;
+    if (!view || view.task) return;
+    const group = machineBrowser.groups(view.device)?.find(p => p.id === $('remoteProject').value) || ordinary;
+    action(() => openRemote(view.peer || { id: view.device, name: view.name }, group));
   };
-  return { open, openRemote, render };
+  $('remoteEngine').onchange = () => {
+    if (remoteView) remoteView.engine = $('remoteEngine').value;
+    controls();
+  };
+  $('newRemoteRequest').onclick = () => {
+    if (!remoteView) return;
+    const delivery = deliveries.get(remoteView.key);
+    if (!delivery || delivery.state === 'sending') return;
+    dismissed.add(delivery.id);
+    deliveries.delete(remoteView.key);
+    $('prompt').value = '';
+    remoteView.issue = '';
+    controls();
+    $('prompt').focus();
+  };
+  async function watch(view, delivery) {
+    const current = () => remoteView === view && deliveries.get(view.key) === delivery;
+    const canOpen = () => current() && !busy && !document.querySelector('dialog[open]');
+    if (delivery.state === 'sending' || view.watching === delivery) return;
+    view.watching = delivery;
+    try {
+      while (current()) {
+        try {
+          const receipt = await api.remoteReceipt(delivery.id);
+          if (!current()) return;
+          Object.assign(delivery, receipt);
+          view.issue = '';
+          if (receipt.state === 'failed') {
+            view.issue = receipt.detail || '发送失败，请重试。';
+            deliveries.delete(view.key);
+            dismissed.add(delivery.id);
+            return;
+          }
+          if (receipt.state === 'accepted' && canOpen()) {
+            const peer = view.peer || { id: view.device, name: view.name };
+            const result = await findResult(view.device, receipt.task);
+            if (result && canOpen()) {
+              deliveries.delete(view.key);
+              dismissed.add(delivery.id);
+              $('prompt').value = '';
+              await showRemote(peer, result.group, result.task);
+              return;
+            }
+          }
+        } catch (error) {
+          if (current()) view.issue = errorText(error) + '。正在核对回执。';
+        }
+        if (current()) controls();
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    } finally {
+      if (view.watching === delivery) view.watching = null;
+      if (remoteView === view) controls();
+    }
+  }
+  async function send(view) {
+    if (view !== remoteView || $('run').disabled) return;
+    const prompt = $('prompt').value.trim();
+    const body = { engine: $('remoteEngine').value, project: view.group.id === general ? null : view.group.id, task: view.task || null, prompt };
+    const delivery = { id: crypto.randomUUID(), state: 'sending' };
+    deliveries.set(view.key, delivery);
+    view.issue = '';
+    controls();
+    try {
+      const receipt = await api.remoteDispatch(view.device, { ...body, id: delivery.id });
+      Object.assign(delivery, receipt);
+    } catch (error) {
+      // A lost desktop reply can follow a durable save. Reconcile the original ID first.
+      try {
+        const saved = await api.remoteReceipt(delivery.id, true);
+        if (saved) Object.assign(delivery, saved);
+        else {
+          deliveries.delete(view.key);
+          if (remoteView?.key === view.key) remoteView.issue = errorText(error);
+        }
+      } catch { delivery.state = 'unconfirmed'; }
+    }
+    if (remoteView?.key !== view.key) return;
+    controls();
+    if (deliveries.get(view.key) === delivery) watch(remoteView, delivery);
+  }
+  return { open, openRemote, render, general, selectComposer, updateDevice, projectOptions, composerControls, send };
 })();

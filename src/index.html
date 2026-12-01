@@ -180,7 +180,6 @@
           <h1 id="detailTitle"></h1>
           <button id="backToChat" class="text-button" hidden>返回对话</button>
           <span id="state"></span>
-          <button id="remoteContinue" class="text-button" hidden>在此机器继续</button>
           <button id="headerNewTask" class="icon-button" title="新建对话" aria-label="新建对话">
             <svg class="ui-icon" aria-hidden="true"><use href="#ci-plus" /></svg>
           </button>
@@ -301,6 +300,9 @@
               <svg aria-hidden="true"><use href="#ci-device" /></svg
               ><span id="composerMachine">本机</span>
             </button>
+            <label id="remoteProjectChip" class="chip" hidden><svg aria-hidden="true"><use href="#ci-folder" /></svg>
+              <select id="remoteProject" aria-label="执行机器上的项目"></select>
+            </label>
             <button id="firstOpen" class="chip" title="打开 Git 项目">
               <svg aria-hidden="true"><use href="#ci-folder" /></svg>选择项目
             </button>
@@ -325,6 +327,10 @@
             </button>
           </div>
           <form id="composer">
+            <div id="remoteFeedback" hidden>
+              <span id="dispatchStatus" role="status"></span>
+              <button id="newRemoteRequest" type="button" class="text-button" hidden>另发一条</button>
+            </div>
             <div id="draftImages" class="image-strip" hidden></div>
             <textarea
               id="prompt"
@@ -353,6 +359,9 @@
                 <svg aria-hidden="true"><use href="#ci-shield" /></svg>
               </button>
               <span id="pairBadge" hidden>Claude 复核</span>
+              <label id="remoteEngineChip" class="chip" hidden>
+                <select id="remoteEngine" aria-label="执行机器上的引擎"></select>
+              </label>
               <button
                 type="button"
                 id="modelSwitch"
@@ -703,32 +712,6 @@
         <p id="engineHint"></p>
         <p id="engineStatus" role="status"></p>
         <button id="saveEngine" class="primary">保存引擎</button>
-      </form>
-    </dialog>
-    <dialog
-      id="remoteDialog"
-      aria-labelledby="remoteTitle"
-      class="settings-dialog"
-    >
-      <form id="remoteForm">
-        <div class="account-heading">
-          <h3 id="remoteTitle">远程任务</h3>
-          <button type="button" data-close>关闭</button>
-        </div>
-        <p id="remoteDestination"></p>
-        <label>项目<select id="remoteProject"></select></label
-        ><label>引擎<select id="remoteEngine"></select></label>
-        <label
-          >任务消息<textarea
-            id="remotePrompt"
-            rows="4"
-            required
-            maxlength="64000"
-          ></textarea>
-        </label>
-        <p id="dispatchStatus" role="status"></p>
-        <button id="newRemoteRequest" type="button" hidden>另发一条</button>
-        <button id="sendRemote" class="primary">发送到目标机器</button>
       </form>
     </dialog>
     <dialog id="accountDialog" aria-labelledby="accountTitle">

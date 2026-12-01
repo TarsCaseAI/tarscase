@@ -7,7 +7,7 @@ const machineBrowser = (() => {
   const expanded = new Set(),
     folders = new Set(),
     cache = new Map(),
-    pending = new Set(),
+    pending = new Map(),
     errors = new Map();
   function node(tag, text) {
     const element = document.createElement(tag);
@@ -29,15 +29,33 @@ const machineBrowser = (() => {
   }
   async function load(id) {
     if (pending.has(id)) return;
-    pending.add(id);
+    const fetchCatalog = api.remoteCatalog(id);
+    pending.set(id, fetchCatalog);
     try {
-      cache.set(id, await api.remoteCatalog(id));
+      const groups = await fetchCatalog;
+      if (pending.get(id) !== fetchCatalog) return;
+      cache.set(id, groups);
+      if (remoteView?.device === id) {
+        const view = remoteView;
+        const group = cache.get(id).find(p => p.id === view.group.id);
+        if (group) view.group = group;
+        view.missing = !group && view.group.id !== deviceSettings.general;
+        if (view.task) {
+          const latest = group?.tasks.find(t => t.id === view.task);
+          if (latest) view.remoteTask = latest;
+          else view.remoteTask = { ...view.remoteTask, archived: true };
+        }
+        if (!view.task) deviceSettings.projectOptions(view, cache.get(id));
+        controls();
+      }
       errors.delete(id);
     } catch (e) {
-      errors.set(id, errorText(e));
+      if (pending.get(id) === fetchCatalog) errors.set(id, errorText(e));
     } finally {
-      pending.delete(id);
-      draw();
+      if (pending.get(id) === fetchCatalog) {
+        pending.delete(id);
+        draw();
+      }
     }
   }
   function draw() {
@@ -57,12 +75,11 @@ const machineBrowser = (() => {
         '最近在线 · ' + new Date(device.seen).toLocaleString('zh-CN');
       section.append(title);
       if (!show) return section;
-      if (device.online && device.engines?.length)
-        section.append(
-          actionButton('在此机器新建任务', () =>
-            action(() => deviceSettings.openRemote(device)),
-          ),
-        );
+      section.append(
+        actionButton('在此机器新建任务', () =>
+          action(() => deviceSettings.openRemote(device)),
+        ),
+      );
       if (errors.has(device.id))
         section.append(node('p', errors.get(device.id)));
       const projects = cache.get(device.id);
@@ -87,12 +104,16 @@ const machineBrowser = (() => {
           toggle(folders, key);
           draw();
         }));
-        sidebarMenu.attach(row, () => {
-          const entries = [['刷新项目', 'refresh', () => load(device.id)]];
-          if (device.online && device.engines?.length)
-            entries.unshift(['在此项目新建任务', 'compose', () => deviceSettings.openRemote(device, project)]);
-          return entries;
-        });
+        const create = () => deviceSettings.openRemote(device, project);
+        const compose = navButton('', create);
+        compose.className = 'project-compose icon-button';
+        compose.title = '在 ' + device.name + ' / ' + project.name + ' 新建任务';
+        compose.setAttribute('aria-label', compose.title);
+        compose.append($('newTask').querySelector('svg').cloneNode(true));
+        row.append(compose);
+        sidebarMenu.attach(row, () => [
+          ['在此项目新建任务', 'compose', create], ['刷新项目', 'refresh', () => load(device.id)],
+        ]);
         section.append(row);
         if (open)
           for (const task of tasks) {
@@ -124,6 +145,7 @@ const machineBrowser = (() => {
       $('machineNotice').hidden = !state.error;
       $('machineNotice').textContent = state.error || '';
       draw();
+      if (remoteView) deviceSettings.updateDevice(remoteView, devices.find(d => d.id === remoteView.device));
       if (
         !remoteView &&
         !busy &&
@@ -134,13 +156,13 @@ const machineBrowser = (() => {
         await listTasks(task?.id || null);
       }
       if (state.error) return;
-      for (const d of devices) if (expanded.has(d.id) || query) load(d.id);
+      for (const d of devices) if (expanded.has(d.id) || query || remoteView?.device === d.id) load(d.id);
       if (remoteView) {
-        remoteControls(devices.find((d) => d.id === remoteView.device));
         await timelineView.refresh();
       }
     } catch (e) {
       if (version === request) {
+        if (remoteView) deviceSettings.updateDevice(remoteView, undefined);
         $('syncInfo').textContent = '连接异常';
         $('machineNotice').hidden = false;
         $('machineNotice').textContent = errorText(e);
@@ -169,20 +191,18 @@ const machineBrowser = (() => {
     },
     { once: true },
   );
-  function remoteControls(device) {
-    if (!remoteView) return;
-    const { group, remoteTask } = remoteView;
-    const can =
-      !!device?.online &&
-      device.engines?.includes(remoteTask.engine || 'codex') &&
-      !remoteTask.archived &&
-      ['open', 'review'].includes(remoteTask.state);
-    $('target').textContent = (device?.name || '远端机器') + ' / ' + group.name;
-    $('remoteContinue').hidden = !can;
-    $('remoteContinue').onclick = () =>
-      action(() => deviceSettings.openRemote(device, group, remoteTask));
+
+  function reveal(device, group, task) {
+    expanded.add(device);
+    folders.add(device + '/' + group.id);
+    const groups = cache.get(device);
+    if (!groups) load(device);
+    else if (task && !groups.find(p => p.id === group.id)?.tasks.some(t => t.id === task.id))
+      cache.set(device, [...groups.filter(p => p.id !== group.id), group]);
   }
   function reset() {
+    pending.clear();
+    errors.clear();
     cache.clear();
     expanded.clear();
     folders.clear();
@@ -191,5 +211,5 @@ const machineBrowser = (() => {
     request++;
     draw();
   }
-  return { filter, refresh, remoteControls, reset };
+  return { filter, refresh, reveal, groups: id => cache.get(id), reset };
 })();
