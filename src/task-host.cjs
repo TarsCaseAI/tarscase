@@ -1,5 +1,6 @@
-const { app, dialog, shell, safeStorage, powerMonitor } = require('electron');
+const { app, dialog, shell, safeStorage, powerMonitor, Tray, Menu } = require('electron');
 const { spawn } = require('node:child_process');
+const path = require('node:path');
 const { desktopLink } = require('./desktop-link.cjs');
 const { Workspace, field } = require('./workspace.cjs');
 const { sessionLink, parseSessionLink, launchLink } = require('./session-link.cjs');
@@ -14,12 +15,13 @@ const engines = require('./engines.cjs');
 const { CodexLogin, verificationUrl } = require('./codex-login.cjs');
 const codexLogin = new CodexLogin();
 const { modelCatalog } = require('./acp-client.cjs');
+const { codexUsage } = require('./model-catalog.cjs');
 const { randomBytes, createHash } = require('node:crypto');
 const os = require('node:os');
 
 const profile = app.getPath('userData');
 const handlers = new Map();
-let desktop,
+let desktop, tray,
   idleTimer,
   activeCalls = 0;
 let accounts,
@@ -130,6 +132,7 @@ function startDesktop(target) {
   const args = [
     ...(process.defaultApp ? [app.getAppPath()] : []),
     '--tarscase-desktop',
+    ...(tray ? ['--tarscase-tray'] : []),
     ...(target ? [target] : []),
   ];
   const child = spawn(process.execPath, args, {
@@ -174,16 +177,21 @@ function startDesktop(target) {
     dialog.showErrorBox('无法打开 tarscase', error.message);
   });
   updateMachines(!machines);
+  return connection;
 }
-async function openWindow(target) {
+async function openWindow(target, devTools = false) {
   const current = desktop;
   if (current && !current.closing && current.child.connected) {
-    if ((!target && !current.ready) || (await current.link.call('focus', target).catch(() => false)))
-      return;
+    if (!target && !devTools && !current.ready) return;
+    if (await current.link.call('focus', target, devTools).catch(() => false)) return;
   }
   if (desktop && desktop !== current) return;
   current?.detach();
-  startDesktop(target);
+  const connection = startDesktop(target);
+  if (devTools) {
+    await connection.link.call('focus', undefined, true)
+      .catch(error => console.warn('无法打开开发者工具。', error.message));
+  }
 }
 function chooseFile(options) {
   if (!desktop) throw Error('桌面窗口已关闭。');
@@ -436,6 +444,11 @@ else {
     bind('cancelCodexConnection', ({ store }) => codexLogin.cancel(store));
     bind('openCodexVerification', () => shell.openExternal(verificationUrl));
     bind('modelPreview', ({ store }, engine, taskId) => engines.modelPreview(store, engine, taskId));
+    bind('codexUsage', ({ store }, taskId) => {
+      const task = taskId ? store.task(taskId) : null;
+      if (task && task.engine !== 'codex') throw Error('此对话使用其他引擎。');
+      return codexUsage(engines.command(store, vault, 'codex', undefined, task), task?.folder || store.data);
+    });
     bind('modelCatalog', ({ store }, engine, taskId, projectId) => {
       const task = taskId ? store.task(taskId) : null;
       const cwd = task?.folder || (projectId ? store.project(projectId).folder : store.data);
@@ -687,6 +700,24 @@ else {
       if (error) throw new Error(error);
     });
     if (app.isPackaged && !process.env.TARSCASE_PROFILE) app.setAsDefaultProtocolClient('tarscase');
+    if (process.platform === 'win32') {
+      try {
+        tray = new Tray(path.join(__dirname, 'icon.png'));
+        const showWorkspace = () => openWindow();
+        tray.setToolTip('tarscase');
+        tray.on('click', showWorkspace);
+        tray.setContextMenu(Menu.buildFromTemplate([
+          { label: '打开 tarscase', click: showWorkspace },
+          { label: '打开开发者工具', click: () => openWindow(undefined, true) },
+          { type: 'separator' },
+          { label: '退出 tarscase', click: () => app.quit() },
+        ]));
+      } catch (error) {
+        tray?.destroy();
+        tray = null;
+        console.warn('无法创建 Windows 托盘图标。', error.message);
+      }
+    }
     openWindow(initialLink);
   });
   app.on('window-all-closed', () => {});
@@ -697,6 +728,7 @@ else {
     machines?.disconnect();
   });
   app.on('will-quit', () => {
+    tray?.destroy();
     if (hostStore && !spaces?.running()) {
       spaces?.close();
       hostStore.close();

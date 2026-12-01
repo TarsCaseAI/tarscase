@@ -2,6 +2,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 const channels = [
   'getTheme',
   'setTheme',
+  'appUpdateStatus',
+  'checkAppUpdate',
+  'openAppRelease',
   'accountStatus',
   'enterWorkspace',
   'verifyAccount',
@@ -38,6 +41,8 @@ const channels = [
   'openCodexVerification',
   'modelCatalog',
   'modelPreview',
+  'codexUsage',
+  'codexForecast',
   'saveEngine',
   'chooseEngineFile',
   'remoteCatalog',
@@ -96,6 +101,9 @@ const channels = [
   'folder',
 ];
 const api = {};
+api.onAppUpdate = listener => {
+  ipcRenderer.on('studio:appUpdate', (_event, state, announce) => listener(state, announce));
+};
 api.onSidebarChanged = listener => {
   ipcRenderer.on('studio:sidebarChanged', () => listener());
 };

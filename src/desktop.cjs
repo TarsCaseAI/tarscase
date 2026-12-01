@@ -1,10 +1,12 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, nativeTheme, clipboard } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, nativeTheme, clipboard, net, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { desktopLink } = require('./desktop-link.cjs');
 const { loadTheme, saveTheme } = require('./appearance.cjs');
 const { randomUUID } = require('node:crypto');
 const { parseSessionLink, launchLink } = require('./session-link.cjs');
+const { createUpdateChecker } = require('./app-updates.cjs');
+const { createForecastReader } = require('./reset-forecast.cjs');
 
 function windowColors() {
   const dark = nativeTheme.shouldUseDarkColors;
@@ -23,11 +25,13 @@ function startDesktop() {
   const windows = new Map();
   const editors = new Map();
   const epoch = randomUUID();
-  let createWindow;
+  const hasTray = process.platform === 'win32' && process.argv.includes('--tarscase-tray');
+  let createWindow, primaryWindow;
+  let quitting = false;
   const initialized = app.whenReady().then(initialize);
   const link = desktopLink(
     process,
-    async (method, [options]) => {
+    async (method, [options, devTools]) => {
       await initialized;
       const win = BrowserWindow.getFocusedWindow() || windows.keys().next().value;
       if (method === 'focus') {
@@ -36,10 +40,15 @@ function startDesktop() {
           createWindow(options);
           return true;
         }
-        if (!win || win.isDestroyed()) return false;
-        if (win.isMinimized()) win.restore();
-        win.show();
-        win.focus();
+        const main = hasTray ? (primaryWindow || createWindow(undefined, true)) : win;
+        if (!main || main.isDestroyed()) return false;
+        if (main.isMinimized()) main.restore();
+        main.show();
+        main.focus();
+        if (devTools) {
+          if (main.webContents.isDevToolsOpened()) main.webContents.devToolsWebContents?.focus();
+          else main.webContents.openDevTools({ mode: 'detach', activate: true });
+        }
         return true;
       }
       if (method === 'saveDialog' && win && !win.isDestroyed())
@@ -54,11 +63,19 @@ function startDesktop() {
     },
   );
   process.once('disconnect', () => app.quit());
+  app.on('before-quit', () => { quitting = true; });
   app.on('window-all-closed', () => app.quit());
   function initialize() {
     Menu.setApplicationMenu(null);
     const preference = path.join(app.getPath('userData'), 'appearance');
     nativeTheme.themeSource = loadTheme(preference);
+    const readForecast = createForecastReader(net.fetch.bind(net));
+    const updates = createUpdateChecker(app.getVersion(), net.fetch.bind(net), (state, announce) => {
+      const target = BrowserWindow.getFocusedWindow() || windows.keys().next().value;
+      for (const win of windows.keys())
+        if (!win.webContents.isDestroyed())
+          win.webContents.send('studio:appUpdate', state, announce && win === target);
+    });
     ipcMain.handle('studio:invoke', async (event, method, args) => {
       const win = BrowserWindow.fromWebContents(event.sender);
       if (
@@ -70,6 +87,10 @@ function startDesktop() {
       )
         throw Error('未知窗口。');
       if (method === 'getTheme') return nativeTheme.themeSource;
+      if (method === 'codexForecast') return readForecast(args[0] === true);
+      if (method === 'appUpdateStatus') return updates.state();
+      if (method === 'checkAppUpdate') return updates.check(true);
+      if (method === 'openAppRelease') return shell.openExternal(updates.releasePage());
       if (method === 'copyConversationLink') {
         clipboard.writeText(await link.call('conversationLink', ...args));
         return;
@@ -122,6 +143,14 @@ function startDesktop() {
         },
       });
       windows.set(win, { target, epoch, slot: primary ? null : randomUUID() });
+      if (primary) {
+        primaryWindow = win;
+        if (hasTray) win.on('close', event => {
+          if (quitting) return;
+          event.preventDefault();
+          win.hide();
+        });
+      }
       const updateTheme = () => {
         const { backgroundColor, titleBarOverlay } = windowColors();
         win.setBackgroundColor(backgroundColor);
@@ -136,6 +165,7 @@ function startDesktop() {
       };
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       win.once('closed', () => {
+        if (primary) primaryWindow = null;
         release();
         nativeTheme.removeListener('updated', updateTheme);
         windows.delete(win);
@@ -145,11 +175,17 @@ function startDesktop() {
         win.show();
         link.notify('ready');
       });
+      if (primary && app.isPackaged)
+        win.webContents.once('did-finish-load', () => {
+          void updates.check();
+          const timer = setInterval(() => updates.check(), 30 * 60 * 1000);
+          win.once('closed', () => clearInterval(timer));
+        });
       win.webContents.on('will-navigate', (event, url) => {
         if (url !== page) event.preventDefault();
       });
       win.webContents.on('render-process-gone', () => {
-        if (!win.isDestroyed()) win.close();
+        if (!win.isDestroyed()) win.destroy();
       });
       win.webContents.on(
         'did-start-navigation',
@@ -162,6 +198,7 @@ function startDesktop() {
         },
       );
       win.loadURL(page);
+      return win;
     };
     createWindow(launchLink(process.argv), true);
   }

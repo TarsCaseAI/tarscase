@@ -87,6 +87,7 @@ const engineSettings = (() => {
     });
   function modelLabel() {
     const id = $('runEngine').value;
+    codexUsagePanel.select(id);
     modelPicker.select(profiles.find((p) => p.id === id));
   }
   function setDefault(id) {

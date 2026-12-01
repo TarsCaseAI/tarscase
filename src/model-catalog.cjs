@@ -11,7 +11,7 @@ function queryCli(command, cwd, args, begin, receive) {
       stdio: ['pipe', 'pipe', 'ignore'],
     });
     let finished = false;
-    const timer = setTimeout(() => finish(Error('读取模型列表超时。')), 15000);
+    const timer = setTimeout(() => finish(Error('读取引擎信息超时。')), 15000);
     function finish(error, value) {
       if (finished) return;
       finished = true;
@@ -24,7 +24,7 @@ function queryCli(command, cwd, args, begin, receive) {
     const send = (message) => child.stdin.write(JSON.stringify(message) + '\n');
     child.once('error', (error) => finish(error));
     child.stdin.on('error', (error) => finish(error));
-    child.once('close', () => finish(Error('引擎未返回模型列表。')));
+    child.once('close', () => finish(Error('引擎未返回所请求的信息。')));
     createInterface({ input: child.stdout }).on('line', (line) => {
       if (finished || !line.startsWith('{')) return;
       try {
@@ -38,32 +38,63 @@ function queryCli(command, cwd, args, begin, receive) {
   });
 }
 
-function codexCatalog(command, cwd) {
-  let config,
-    listed = false,
-    defaultModel;
-  const models = [];
+function queryCodex(command, cwd, ready, receive) {
+  const env = command.managed ? require('./managed-codex.cjs').environment(command.home) : command.env;
   return queryCli(
-    command,
+    { ...command, env },
     cwd,
     ['app-server'],
     (send) =>
       send({
         id: 1,
         method: 'initialize',
-        params: { clientInfo: { name: 'tarscase', version: '0.1.0' } },
+        params: { clientInfo: { name: 'tarscase', version: require('../package.json').version } },
       }),
     ({ id, result, error }, send) => {
-      if (error) throw Error(error.message || '无法读取 Codex 模型。');
+      if (error) throw Error('Codex 无法返回所请求的信息。');
       if (id === 1) {
         send({ method: 'initialized' });
-        send({
-          id: 2,
-          method: 'config/read',
-          params: { cwd, includeLayers: false },
-        });
-        send({ id: 3, method: 'model/list', params: { limit: 100 } });
-      } else if (id === 2) {
+        ready(send);
+      } else return receive(id, result, send);
+    },
+  );
+}
+
+function codexUsage(command, cwd) {
+  return queryCodex(command, cwd,
+    send => send({ id: 2, method: 'account/read', params: { refreshToken: false } }),
+    (id, result, send) => {
+      if (id === 2) {
+        const account = result.account?.type || 'none';
+        if (account !== 'chatgpt') return { account, limits: [] };
+        send({ id: 3, method: 'account/rateLimits/read' });
+      }
+      if (id !== 3) return;
+      const buckets = Object.entries(result.rateLimitsByLimitId || {}).filter(([, bucket]) => bucket);
+      if (!buckets.length && result.rateLimits) buckets.push(['Codex', result.rateLimits]);
+      const limits = buckets.map(([id, bucket]) => ({
+        name: bucket.limitName || bucket.limitId || id,
+        windows: [bucket.primary, bucket.secondary].filter(w => Number.isFinite(w?.usedPercent)).map(w => ({
+          used: Math.min(100, Math.max(0, w.usedPercent)),
+          minutes: Number.isFinite(w.windowDurationMins) ? w.windowDurationMins : null,
+          resetsAt: Number.isFinite(w.resetsAt) ? w.resetsAt * 1000 : null,
+        })),
+      })).filter(bucket => bucket.windows.length);
+      return { account: 'chatgpt', limits };
+    },
+  );
+}
+
+function codexCatalog(command, cwd) {
+  let config, listed = false, defaultModel;
+  const models = [];
+  return queryCodex(command, cwd,
+    send => {
+      send({ id: 2, method: 'config/read', params: { cwd, includeLayers: false } });
+      send({ id: 3, method: 'model/list', params: { limit: 100 } });
+    },
+    (id, result, send) => {
+      if (id === 2) {
         config = result.config;
       } else if (id === 3) {
         for (const m of result.data) {
@@ -181,4 +212,4 @@ async function modelCatalog(command, cwd) {
   }));
   return { models, model: command.model };
 }
-module.exports = { modelCatalog };
+module.exports = { modelCatalog, codexUsage };

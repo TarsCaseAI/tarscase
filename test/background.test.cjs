@@ -7,6 +7,7 @@ const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const cases = {
+  tray: 'the idle main window hides to the tray, restores in place and quits from the menu',
   approve:
     'closing the desktop leaves the run alive and the reopened window answers the same approval once',
   finish:
@@ -81,8 +82,20 @@ for (const [mode, title] of Object.entries(cases))
     }
     await until(() => fs.existsSync(path.join(root, 'closed')));
     assert.equal(host.exitCode, null);
-    if (mode === 'approve') launch();
-    else {
+    if (mode === 'tray') {
+      await delay(1500);
+      fs.writeFileSync(path.join(root, 'tray-click'), '1');
+      await until(() => fs.existsSync(path.join(root, 'verified')));
+      await until(() => host.exitCode !== null && fs.existsSync(path.join(root, 'desktop-quit')));
+      assert.equal(host.exitCode, 0);
+      return;
+    }
+    if (mode === 'approve') {
+      const owners = path.join(root, 'tray-owners');
+      assert.ok(fs.existsSync(owners), 'The task host must register a Windows tray icon');
+      assert.equal(fs.readFileSync(owners, 'utf8'), host.pid + '\n');
+      fs.writeFileSync(path.join(root, 'tray-click'), '1');
+    } else {
       if (mode === 'finish')
         fs.writeFileSync(path.join(root, 'continue-engine'), '1');
       else host.kill();

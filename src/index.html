@@ -363,6 +363,10 @@
                 <span id="activeModelName"></span><i aria-hidden="true"></i>
               </button>
               <button
+                type="button" id="codexUsageButton" popovertarget="codexUsagePanel"
+                aria-haspopup="dialog" aria-label="查看 Codex 额度和重置预测" title="Codex 额度和重置预测" hidden
+              >额度</button>
+              <button
                 type="button"
                 id="voiceInput"
                 class="composer-icon"
@@ -394,6 +398,14 @@
               </button>
             </div>
           </form>
+          <section id="codexUsagePanel" class="composer-popover" popover role="dialog" aria-labelledby="codexUsageTitle">
+            <div class="quota-heading"><strong id="codexUsageTitle">Codex 额度</strong>
+              <button id="refreshCodexUsage" class="link" type="button">刷新</button></div>
+            <div id="quotaWindows" aria-live="polite"></div>
+            <button type="button" id="openResetForecast" aria-haspopup="dialog" aria-controls="resetForecast">
+              <span>重置预测</span><span id="forecastPreview"></span>
+            </button>
+          </section>
           <div id="composerActions" class="composer-popover" popover>
             <button type="button" id="configureEngine">配置引擎…</button>
             <label id="pairChoice" hidden><input id="pairEnabled" type="checkbox" />
@@ -733,6 +745,33 @@
         <span>我的机器</span>
         <span id="syncInfo" class="setting-value"></span>
       </button>
+      <button id="accountAbout" class="settings-row" aria-haspopup="dialog" aria-controls="aboutDialog">
+        <span>关于</span>
+      </button>
+    </dialog>
+    <dialog id="resetForecast" aria-labelledby="forecastTitle">
+      <div class="account-heading">
+        <h3 id="forecastTitle">Codex 重置预测</h3>
+        <button id="closeForecast" class="link" autofocus aria-label="关闭重置预测">关闭</button>
+      </div>
+      <div id="forecastDetails" aria-live="polite"></div>
+      <p id="forecastError" role="status" hidden>暂时无法刷新预测。 <button id="retryForecast" class="link">重试</button></p>
+      <p class="forecast-credit">第三方预测，来自 <button id="forecastWebsite" class="link">codex-resets.com ↗</button>，仅供参考。</p>
+    </dialog>
+    <dialog id="aboutDialog" aria-labelledby="aboutTitle">
+      <div class="account-heading">
+        <h3 id="aboutTitle">关于 tarscase</h3>
+        <button id="closeAbout" class="link" autofocus>关闭</button>
+      </div>
+      <div class="about-version">
+        <img src="icon.png" alt="" width="40" height="40">
+        <span>当前版本 <strong id="appVersion"></strong></span>
+      </div>
+      <p id="appUpdateMessage" role="status" hidden></p>
+      <div class="actions">
+        <button id="openAppRelease">查看发布页</button>
+        <button id="checkAppUpdate" class="primary">检查更新</button>
+      </div>
     </dialog>
     <dialog id="queueEditor" aria-labelledby="queueEditorTitle">
       <form id="queueEditForm">
@@ -814,8 +853,10 @@
     <script src="machines-ui.js"></script>
     <script src="remote-activity.js"></script>
     <script src="model-picker.js"></script>
+    <script src="codex-usage.js"></script>
     <script src="device-settings.js"></script>
     <script src="sidebar-menu.js"></script>
     <script src="account-ui.js"></script>
+    <script src="about-ui.js"></script>
   </body>
 </html>

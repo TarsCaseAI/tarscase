@@ -457,6 +457,7 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
 async function showRemote(device, group, remoteTask) {
   await listTasks(null, null);
   remoteView = { device: device.id, task: remoteTask.id, group, remoteTask };
+  codexUsagePanel.select(null);
   $('newTask').removeAttribute('aria-current');
   $('empty').hidden = true;
   $('details').hidden = false;

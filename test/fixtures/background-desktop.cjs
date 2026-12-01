@@ -13,6 +13,35 @@ const src = path.join(
   'src',
 );
 const file = (name) => path.join(root, name);
+if (!seed && (mode === 'approve' || mode === 'tray')) {
+  const { Tray } = require('electron');
+  const setMenu = Tray.prototype.setContextMenu;
+  Tray.prototype.setContextMenu = function (menu) {
+    setMenu.call(this, menu);
+    fs.appendFileSync(file('tray-owners'), process.pid + '\n');
+    function onMarker(name, action) {
+      fs.watchFile(file(name), { persistent: false, interval: 50 }, stat => {
+        if (!stat.size) return;
+        fs.unwatchFile(file(name));
+        try { action(); }
+        catch (error) { fs.writeFileSync(file('failure.txt'), error.stack); }
+      });
+    }
+    onMarker('tray-click', () => this.emit('click'));
+    if (mode === 'tray') {
+      for (const [marker, label] of [
+        ['menu-open', '打开 tarscase'], ['devtools', '打开开发者工具'], ['quit', '退出 tarscase'],
+      ]) onMarker(marker, () => {
+        const item = menu.items.find(item => item.label === label);
+        assert.ok(item, 'Missing tray action: ' + label);
+        item.click();
+      });
+    }
+  };
+}
+if (!seed && mode === 'finish') {
+  require('electron').Tray.prototype.setContextMenu = () => { throw Error('Tray unavailable'); };
+}
 const { Workspace } = require(path.join(src, 'workspace.cjs'));
 const { Accounts } = require(path.join(src, 'accounts.cjs'));
 const engines = require(path.join(src, 'engines.cjs'));
@@ -67,7 +96,12 @@ if (!process.send)
   `,
     );
   });
+let trayTestStarted = false;
 app.on('browser-window-created', (_, win) => {
+  if (mode === 'tray') {
+    if (trayTestStarted) return;
+    trayTestStarted = true;
+  }
   win.webContents.once('did-finish-load', async () => {
     try {
       assert.ok(
@@ -84,6 +118,32 @@ app.on('browser-window-created', (_, win) => {
         throw Error('window state did not update');
       };
       await until(() => win.isVisible());
+      if (mode === 'tray') {
+        await js("document.getElementById('prompt').value = '托盘草稿'");
+        app.once('will-quit', () => fs.writeFileSync(file('desktop-quit'), '1'));
+        win.close();
+        assert.ok(!win.isDestroyed() && !win.isVisible(), 'Close must hide the original main window');
+        fs.writeFileSync(file('closed'), '1');
+        await until(() => win.isVisible());
+        assert.equal(await js("document.getElementById('prompt').value"), '托盘草稿');
+        await js('api.enterWorkspace()');
+        const created = require('node:events').once(app, 'browser-window-created');
+        await js("api.createChat('独立窗口','claude').then(task => api.openConversationWindow('tarscase://conversation/' + task.id))");
+        const [, conversation] = await created;
+        await until(() => conversation.isVisible());
+        win.minimize();
+        await until(() => win.isMinimized());
+        fs.writeFileSync(file('menu-open'), '1');
+        await until(() => !win.isMinimized() && win.isVisible());
+        conversation.close();
+        await until(() => conversation.isDestroyed());
+        win.close();
+        fs.writeFileSync(file('devtools'), '1');
+        await until(() => win.isVisible() && win.webContents.isDevToolsOpened());
+        fs.writeFileSync(file('verified'), '1');
+        fs.writeFileSync(file('quit'), '1');
+        return;
+      }
       if (mode === 'bench') {
         let peak = 0;
         const sample = () => {
@@ -123,7 +183,7 @@ app.on('browser-window-created', (_, win) => {
               desktopPeakWorkingSetMiB: Math.round(peak / 1024),
             }),
           );
-          win.close();
+          app.quit();
           return;
         } finally {
           clearInterval(timer);
@@ -235,7 +295,8 @@ app.on('browser-window-created', (_, win) => {
         }
         fs.writeFileSync(file('verified'), '1');
       }
-      win.close();
+      if (mode === 'finish') win.close();
+      else app.quit();
     } catch (e) {
       fs.writeFileSync(file('failure.txt'), e.stack || e.message);
       app.exit(1);

@@ -10,6 +10,12 @@ const file = (n) => path.join(root, n),
   mark = (name, value = '1') => fs.writeFileSync(file(name), value);
 const { Accounts } = require(path.join(src, 'accounts.cjs'));
 const { Workspace } = require(path.join(src, 'workspace.cjs'));
+if (role === 'A') {
+  require(path.join(src, 'model-catalog.cjs')).codexUsage = async () => ({
+    account: 'chatgpt', limits: [{ name: 'QA Codex', windows: [{ used: 94, minutes: 10080, resetsAt: Date.now() + 3600000 }] }],
+  });
+  if (!process.send) require('electron').shell.openExternal = async url => mark('forecast-link', url);
+}
 require(path.join(src, 'acp-client.cjs')).modelCatalog = async () => ({
   model: 'qa-base', effort: 'high', models: ['qa-base', 'qa-pro'].map(id => ({
     id, name: id, efforts: ['low','high'], defaultEffort: 'high', fastTier: 'priority',
@@ -100,9 +106,29 @@ if (!process.send)
     }
     s.close();
   });
-let primaryWindow = null, copiedLink;
-if (process.send && role === 'A')
-  require('electron').clipboard.writeText = text => { copiedLink = text; };
+let primaryWindow = null, copiedLink, releaseUrl, updateChecks = 0;
+if (process.send && role === 'A') {
+  const { clipboard, net, shell } = require('electron');
+  clipboard.writeText = text => { copiedLink = text; };
+  Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+  const fetch = net.fetch.bind(net);
+  net.fetch = (url, options) => {
+    if (url === 'https://codex-resets.com/api/v1/status') {
+      assert.equal(options.credentials, 'omit');
+      return Promise.resolve(Response.json({ data: { scheduled_reset: {
+        status: 'scheduled', announced_at: new Date().toISOString(), scheduled_for: '2099-12-02T00:00:00Z',
+        text: 'QA scheduled reset', source: { author: 'example', url: 'https://example.org/reset' },
+      } } }));
+    }
+    if (url !== 'https://api.github.com/repos/TarsCaseAI/tarscase/releases/latest') return fetch(url, options);
+    updateChecks++;
+    return Promise.resolve(Response.json({
+      tag_name: 'v999.0.1', draft: false, prerelease: false,
+      assets: [{ name: 'tarscase-999.0.1-x64-setup.exe', state: 'uploaded' }],
+    }));
+  };
+  shell.openExternal = async url => { releaseUrl = url; };
+}
 app.on('browser-window-created', (_, win) =>
   win.webContents.once('did-finish-load', async () => {
     if (primaryWindow) return;
@@ -118,6 +144,11 @@ app.on('browser-window-created', (_, win) =>
       throw Error('timeout ' + phase);
     };
     try {
+      if (role === 'A') {
+        await wait('automatic update notice', () => js("$('aboutDialog').open"));
+        assert.match(await js("$('appUpdateMessage').innerText"), /999\.0\.1/);
+        await js("$('closeAbout').click()");
+      }
       await wait('account', () => js("!$('continueAccount').hidden"));
       await js("$('continueAccount').click()");
       await wait('workspace', () => js("!busy && !$('workspaceMain').hidden"));
@@ -137,10 +168,31 @@ app.on('browser-window-created', (_, win) =>
         await js("$('dismissEngine').click()");
       }
       if (role === 'A') {
+        const originalEngine = await js("$('runEngine').value");
+        await js("$('runEngine').value='codex'; $('runEngine').dispatchEvent(new Event('change')); $('codexUsageButton').click()");
+        await wait('subscription quota', () => js("$('quotaWindows').innerText.includes('已使用 94%')"));
+        assert.match(await js("$('quotaWindows').innerText"), /本周/);
+        await js("$('openResetForecast').click()");
+        await wait('scheduled reset details', () => js("$('resetForecast').open && $('forecastDetails').innerText.includes('QA scheduled reset')"));
+        assert.match(await js("$('forecastDetails').innerText"), /已安排重置/);
+        await js("$('forecastDetails').querySelector('button').click()");
+        await wait('forecast source', () => fs.existsSync(file('forecast-link')));
+        assert.equal(fs.readFileSync(file('forecast-link'), 'utf8'), 'https://example.org/reset');
+        await js("$('closeForecast').click(); $('runEngine').value='claude'; $('runEngine').dispatchEvent(new Event('change'))");
+        assert.equal(await js("$('codexUsageButton').hidden"), true);
+        await js("$('runEngine').value=" + JSON.stringify(originalEngine) + "; $('runEngine').dispatchEvent(new Event('change'))");
         await js("$('accountMenu').click()");
         assert.equal(await js("$('accountTitle').textContent"), '账号设置');
         assert.match(await js("$('accountSummary').textContent"), /QA/);
         assert.equal(await js("$('accountProvider').innerText"), 'GitHub 登录');
+        await js("$('accountAbout').click()");
+        await wait('installed version', () => js("$('appVersion').innerText").then(v => v === app.getVersion()));
+        await js("$('checkAppUpdate').click()");
+        await wait('manual update check', async () => updateChecks === 2 && await js("!$('checkAppUpdate').disabled"));
+        await js("$('openAppRelease').click()");
+        await wait('official download page', () => releaseUrl === 'https://github.com/TarsCaseAI/tarscase/releases/tag/v999.0.1');
+        await js("$('closeAbout').click()");
+        assert.equal(await js("$('accountDialog').open"), true);
         if (fs.existsSync(file('closed'))) {
           assert.equal(await js("$('themeSelect').value"), 'dark');
         } else {
@@ -338,7 +390,7 @@ app.on('browser-window-created', (_, win) =>
           'verified',
           'Verified agent locking and in-thread model switches for project and ordinary chats. Sidebar actions, deep links, retries, Git review and merge passed.',
         );
-        win.close();
+        app.quit();
         return;
       }
       if (role === 'B' && process.env.TARSCASE_PEER_ASAR) {
@@ -367,7 +419,7 @@ app.on('browser-window-created', (_, win) =>
         await wait('remote run verified', () =>
           fs.existsSync(file('verified')),
         );
-        win.close();
+        app.quit();
         return;
       }
       await wait('new task button', () =>
@@ -390,7 +442,7 @@ app.on('browser-window-created', (_, win) =>
         'unconfirmed',
       );
       app.once('will-quit', () => mark('closed'));
-      win.close();
+      app.quit();
     } catch (e) {
       mark(
         'failure',

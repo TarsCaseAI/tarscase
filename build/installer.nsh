@@ -5,7 +5,7 @@
   ${AndIf} ${FileExists} "${DIR}\tarscase.exe"
     System::Call 'kernel32::CreateFileW(w "${DIR}\tarscase.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
     ${If} $0 == -1
-      MessageBox MB_OK|MB_ICONEXCLAMATION "tarscase 仍在使用或安装目录不可写。请先处理活动任务和批准请求，关闭应用后重新运行安装程序。" /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION "tarscase 仍在使用或安装目录不可写。请先处理活动任务和批准请求，再退出应用并重新运行安装程序。如有托盘图标，可右键选择「退出 tarscase」。" /SD IDOK
       SetErrorLevel 1618
       Quit
     ${EndIf}
