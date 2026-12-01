@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101112">
+  <meta name="description" content="tarscase 是 Windows 本地 AI 编程工作台。在独立 Git 工作树里运行编码任务，审阅差异，再合入目标分支。">
+  <title>tarscase · Windows 本地 AI 编程工作台</title>
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/site.css">
+</head>
+<body>
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="top">
+    <nav class="wrap" aria-label="主导航">
+      <a class="brand" href="/" aria-label="tarscase 首页"><img src="/assets/icon.svg" width="33" height="33" alt="">tarscase</a>
+      <div class="nav-links"><a href="#workspace">工作流程</a><a href="#start">安装指南</a><a class="repo" href="https://github.com/TarsCaseAI/tarscase">GitHub</a></div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="headline">
+      <div class="wrap hero-layout">
+        <div class="intro">
+          <p class="platform"><span class="windows" aria-hidden="true"></span> Windows 本地 AI 编程工作台</p>
+          <h1 id="headline">在独立工作树里<br><em>运行 AI 编程任务</em></h1>
+          <p class="lead">打开 Git 项目，把编码任务交给 Codex、Claude 或 DeepSeek。逐行审阅改动，再合入目标分支。</p>
+          <div class="actions">
+            <a class="button primary" data-installer href="https://github.com/TarsCaseAI/tarscase/releases/latest"><span class="windows" aria-hidden="true"></span>下载 Windows x64</a>
+            <a class="text-link" href="https://github.com/TarsCaseAI/tarscase/releases/latest">更新日志</a>
+          </div>
+          <p class="meta"><span data-version>GitHub Releases</span><span aria-hidden="true"> / </span>Windows x64 · EXE</p>
+        </div>
+        <div class="hero-art" aria-hidden="true"><img src="/assets/monolith.jpg" width="1536" height="1024" alt="" fetchpriority="high"></div>
+      </div>
+    </section>
+    <section class="wrap workspace" id="workspace" aria-labelledby="workflow-title">
+      <div class="section-head">
+        <h2 id="workflow-title">从任务到合并</h2>
+        <p>选一个步骤，查看工作台实景。</p>
+      </div>
+      <fieldset class="showcase">
+        <legend class="sr">选择工作流程截图</legend>
+        <div class="switcher">
+          <label><input type="radio" name="step" id="task" checked><span>任务对话</span></label>
+          <label><input type="radio" name="step" id="diff"><span>审阅差异</span></label>
+          <label><input type="radio" name="step" id="merge"><span>准备合并</span></label>
+        </div>
+        <figure class="frame task">
+          <figcaption>从选定分支创建任务。对话、执行日志和这次修改的代码都留在同一个工作区。</figcaption>
+          <a href="/assets/conversation.png" aria-label="查看任务对话原图"><img src="/assets/conversation.png" width="1170" height="775" alt="任务对话旁显示当前工作树、目标分支及 Git 变更"></a>
+        </figure>
+        <figure class="frame diff">
+          <figcaption>打开文件差异，按代码块核对新增和删除的行，再选择要暂存的改动。</figcaption>
+          <a href="/assets/diff.png" aria-label="查看审阅差异原图"><img loading="lazy" src="/assets/diff.png" width="1170" height="775" alt="Git 差异窗口展示 README 的两个改动块及各自的暂存按钮"></a>
+        </figure>
+        <figure class="frame merge">
+          <figcaption>核对本次提交包含的文件，生成审阅版本，确认后再合入目标分支。</figcaption>
+          <a href="/assets/review.png" aria-label="查看准备合并原图"><img loading="lazy" src="/assets/review.png" width="1170" height="775" alt="生成审阅版本前的确认窗口列出将提交的文件"></a>
+        </figure>
+      </fieldset>
+    </section>
+    <section class="wrap guide" id="start" aria-labelledby="start-title">
+      <div>
+        <h2 id="start-title">开始第一个任务</h2>
+        <a class="text-link" href="https://github.com/TarsCaseAI/tarscase#readme">完整使用说明</a>
+      </div>
+      <ol>
+        <li><h3>安装 Windows 客户端</h3><p>下载 x64 安装包。发布页提供 SHA-256 校验清单，可在运行安装程序前核对文件。</p></li>
+        <li><h3>连接你的编码引擎</h3><p>使用 GitHub 登录工作区，选择引擎。使用 Codex 时，可连接 ChatGPT 或配置 API Key。</p></li>
+        <li><h3>选择项目，发出任务</h3><p>打开一个已有提交的 Git 仓库，选择起始分支，写下你想完成的修改。</p></li>
+      </ol>
+    </section>
+  </main>
+  <footer><div class="wrap"><a class="brand" href="/"><img src="/assets/icon.svg" width="24" height="24" alt="">tarscase</a><div><a href="https://github.com/TarsCaseAI/tarscase/issues">反馈问题</a><a href="https://github.com/TarsCaseAI/tarscase/blob/main/LICENSE">Apache 2.0</a></div></div></footer>
+</body>
+</html>

@@ -4,7 +4,7 @@
 
 ## 在 Windows 启动
 
-安装版用户可在 [GitHub Releases](https://github.com/TarsCaseAI/tarscase/releases) 下载 Windows x64 安装程序。[0.1.1 安装与升级说明](docs/releases/0.1.1.md) 包含首次登录、引擎配置、数据恢复与问题反馈入口。
+安装版用户可在 [tarscase 官网](https://tarscase.pages.dev/) 下载 Windows x64 安装程序，也可在 [GitHub Releases](https://github.com/TarsCaseAI/tarscase/releases) 查看发布记录和校验清单。[0.1.1 安装与升级说明](docs/releases/0.1.1.md) 包含首次登录、引擎配置、数据恢复与问题反馈入口。
 
 带有「设置 → 关于」的客户端可查看当前版本并手动检查更新。安装版也会在打开时和使用期间每 30 分钟检查一次。新版 Windows 安装包就绪后会弹出提示，点「前往下载」可打开发布页。同一版本在单次打开客户端期间只提醒一次。已安装 0.1.1 的用户需要先手动升级到含此功能的版本。[最新正式版](https://github.com/TarsCaseAI/tarscase/releases/latest)
 
