@@ -1,6 +1,9 @@
 const { createHash } = require('node:crypto');
 const { kinds } = require('./engines.cjs');
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const generalProject = '00000000-0000-4000-8000-000000000000';
+const latestStartRow = `(SELECT rowid FROM outgoing_jobs WHERE state='accepted' AND id=task
+  ORDER BY created DESC,rowid DESC LIMIT 1)`;
 
 function validRemoteJob(job) {
   if (!uuid.test(job?.id) || !kinds.includes(job.engine)) return false;
@@ -21,7 +24,7 @@ class RemoteOutbox {
     if (!db.prepare('PRAGMA table_info(outgoing_jobs)').all().some(column => column.name === 'project')) {
       db.exec(`SAVEPOINT outbox_project;
         ALTER TABLE outgoing_jobs ADD COLUMN project TEXT;
-        UPDATE outgoing_jobs SET project=coalesce(json_extract(payload,'$.project'),'00000000-0000-4000-8000-000000000000')
+        UPDATE outgoing_jobs SET project=coalesce(json_extract(payload,'$.project'),'${generalProject}')
         WHERE payload IS NOT NULL;
         RELEASE outbox_project`);
     }
@@ -58,7 +61,7 @@ class RemoteOutbox {
         digest,
         payload,
         Date.now(),
-        job.project ?? '00000000-0000-4000-8000-000000000000',
+        job.project ?? generalProject,
       );
     return job.id;
   }
@@ -78,6 +81,17 @@ class RemoteOutbox {
       WHERE destination=? ORDER BY state='unconfirmed' DESC, created DESC,rowid DESC LIMIT 50`,
       )
       .all(destination);
+  }
+  latestStart() {
+    return this.db.prepare(`SELECT destination,target,project,task,created FROM outgoing_jobs
+      WHERE rowid=${latestStartRow}`).get();
+  }
+  applyReceipt(destination, id, result) {
+    if (!['waiting', 'accepted', 'failed'].includes(result.state))
+      throw Error('设备目录返回了无效的任务状态。');
+    this.db.prepare(`UPDATE outgoing_jobs SET state=?,detail=?,payload=NULL
+      WHERE destination=? AND id=? AND state IN ('unconfirmed','waiting') AND state!=?`)
+      .run(result.state, result.detail || '', destination, id, result.state);
   }
   async reconcile(destination, recent, request) {
     const known = new Map(recent.map((r) => [r.id, r]));
@@ -112,22 +126,15 @@ class RemoteOutbox {
           result = { state: 'failed', detail: error.message };
         }
       }
-      if (!['waiting', 'accepted', 'failed'].includes(result.state))
-        throw Error('设备目录返回了无效的任务状态。');
-      if (row.state === result.state) continue;
-      this.db
-        .prepare(
-          'UPDATE outgoing_jobs SET state=?,detail=?,payload=NULL WHERE destination=? AND id=?',
-        )
-        .run(result.state, result.detail || '', destination, row.id);
+      this.applyReceipt(destination, row.id, result);
     }
     this.db
       .prepare(
         `DELETE FROM outgoing_jobs WHERE rowid IN (
       SELECT rowid FROM outgoing_jobs WHERE destination=? AND state IN ('accepted','failed')
-      ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 50)`,
+      ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 50) AND rowid IS NOT ${latestStartRow}`,
       )
       .run(destination);
   }
 }
-module.exports = { RemoteOutbox, validRemoteJob };
+module.exports = { RemoteOutbox, validRemoteJob, generalProject };

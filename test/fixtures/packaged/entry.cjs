@@ -253,6 +253,9 @@ app.on('browser-window-created', (_, win) =>
             await js('machineBrowser.refresh(true)');
             return js("$('dispatchStatus').textContent.includes('离线') && !$('prompt').readOnly");
           });
+          const offlineTarget = await js('api.navigation(false, true).then(n => n.newChatTarget)');
+          assert.equal(offlineTarget.device.online, false);
+          assert.equal(offlineTarget.group.id, await js('remoteView.group.id'));
           assert.ok(await js("$('conversationTurns').textContent.includes('QA task completed')"));
           await js("$('prompt').value='continue after reconnect';controls();$('composer').requestSubmit()");
           assert.ok(await js("$('run').disabled && $('prompt').value==='continue after reconnect'"));
@@ -270,7 +273,18 @@ app.on('browser-window-created', (_, win) =>
           assert.equal(await js('remoteView.task'), originalTask);
           assert.equal(fs.readFileSync(file('effects'), 'utf8'), 'onceonce');
         }
+        const lastRemote = await js('({ device: remoteView.device, project: remoteView.group.id })');
         await js("$('newTask').click()");
+        await wait('new chat after an accepted remote start', () => js('!busy && !task && !remoteView?.task'));
+        assert.deepEqual(await js('remoteView && ({ device: remoteView.device, project: remoteView.group.id })'), lastRemote);
+        assert.equal(await js("$('prompt').value"), 'draft after restart');
+        const reloaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+        win.webContents.reload();
+        await reloaded;
+        await wait('remote landing after reopening the workspace', () => js('!busy && !!remoteView && !remoteView.task'));
+        assert.deepEqual(await js('({ device: remoteView.device, project: remoteView.group.id })'), lastRemote);
+        assert.equal(await js("$('prompt').value"), 'draft after restart');
+        await js("$('composerDevice').click(); [...$('sidebarMenu').querySelectorAll('button')].find(b => b.textContent.endsWith(' · 本机')).click()");
         await wait('new local chat', () => js('!busy && !task && !remoteView'));
         assert.equal(await js("$('prompt').value"), 'draft after restart');
         const compose = () =>
@@ -403,7 +417,7 @@ app.on('browser-window-created', (_, win) =>
           return true;
         });
         await wait('link launcher exited', () => launcher.exitCode !== null);
-        for (const [entry, model] of [['.project-compose[title]', 'qa-pro'], ['#newTask', 'qa-base']]) {
+        for (const [entry, model] of [['#newTask', 'qa-base'], ['.project-compose[title]', 'qa-pro']]) {
           const isProject = entry !== '#newTask';
           await js(`document.querySelector(${JSON.stringify(entry)}).click()`);
           await wait('new conversation', () => js(`!busy && !task && !!project === ${isProject}`));
@@ -435,6 +449,11 @@ app.on('browser-window-created', (_, win) =>
         }
         await js("$('newTask').click()");
         await wait('new private draft', () => js('!busy && !task'));
+        assert.equal(await js('project?.id'), gitTask.project);
+        await js("$('chatMode').value='chat'; $('chatMode').dispatchEvent(new Event('change'))");
+        await wait('browsing ordinary chat', () => js('!busy && !project && !remoteView'));
+        await js("$('newTask').click()");
+        await wait('returning to the last submitted local project', () => js(`!busy && project?.id === ${JSON.stringify(gitTask.project)}`));
         await js("$('prompt').value='private to first account'; $('prompt').dispatchEvent(new Event('input')); $('accountMenu').click(); $('logout').click()");
         await wait('signed out', () =>
           js("!!$('githubLogin') && $('githubLogin').checkVisibility() && $('themeSelect').value === 'dark'").catch(() => false),
@@ -445,6 +464,7 @@ app.on('browser-window-created', (_, win) =>
         await js("$('continueAccount').click()");
         await wait('second workspace', () => js("!busy && composerOwner==='github:456'"));
         assert.equal(await js("$('prompt').value"), '');
+        assert.ok(await js('!project && !remoteView'));
         mark(
           'verified',
           'Verified remote composer drafts and delivery recovery, local model switches, sidebar actions and Git review/merge.' +

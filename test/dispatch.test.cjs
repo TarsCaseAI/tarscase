@@ -6,7 +6,7 @@ const path = require('node:path');
 const { randomUUID, randomBytes } = require('node:crypto');
 const { Workspace } = require('../src/workspace.cjs');
 const { Runner } = require('../src/runner.cjs');
-const { MachineClient } = require('../src/machines.cjs');
+const { MachineClient, newChatTarget } = require('../src/machines.cjs');
 const { createDirectory } = require('../server/directory.cjs');
 const engines = require('../src/engines.cjs');
 const { execFileSync } = require('node:child_process');
@@ -117,6 +117,7 @@ test('another device of the same account starts and continues a task on its owne
   const a = machine('laptop', 'alice'),
     b = machine('work', 'alice', true),
     c = machine('other', 'bob');
+  const targetFor = (owner, directory = owner) => newChatTarget({ store: owner.store, runner: owner.runner }, directory);
   for (const m of [a, b, c]) await m.sync();
   const job = {
     id: randomUUID(),
@@ -129,6 +130,7 @@ test('another device of the same account starts and continues a task on its owne
   await assert.rejects(b.dispatch(a.id, job));
   await a.dispatch(b.id, job);
   await a.dispatch(b.id, job);
+  assert.equal(await targetFor(a), null, 'waiting for acceptance does not select a machine');
   await b.sync();
   const wait = async () => {
     for (let i = 0; i < 100 && b.runner.sessions.size; i++)
@@ -138,6 +140,8 @@ test('another device of the same account starts and continues a task on its owne
   };
   await wait();
   assert.equal((await a.receipt(job.id)).state, 'accepted');
+  assert.equal((await targetFor(a)).device.id, b.id);
+  assert.equal(await targetFor(b), null, 'receiving another machine’s task does not change the local default');
   assert.equal((await a.turns(b.id, job.id)).items[0].reply, 'first hello');
   const next = { ...job, id: randomUUID(), task: job.id, prompt: 'again' };
   await a.dispatch(b.id, next);
@@ -185,6 +189,14 @@ test('another device of the same account starts and continues a task on its owne
   await a.dispatch(b.id, coding);
   await b.sync();
   await wait();
+  assert.equal((await a.receipt(coding.id)).state, 'accepted');
+  const remembered = await targetFor(a);
+  assert.equal(remembered.device.id, b.id);
+  assert.equal(remembered.group.id, project.id);
+  assert.equal(await targetFor(a, c), null, 'a changed directory identity cannot resolve this target');
+  // Older clients discarded the payload on acceptance, before receipts retained the project ID.
+  a.store.db.prepare('UPDATE outgoing_jobs SET project=NULL WHERE destination=? AND id=?').run(a.destination, coding.id);
+  assert.equal((await targetFor(a))?.group.id, project.id, 'an older receipt still identifies the task on its owning machine');
   assert.notEqual(b.store.task(coding.id).folder, repo);
   assert.equal(b.store.task(coding.id).project, project.id);
   assert.equal(b.store.task(coding.id).target, 'feature/start');
@@ -197,6 +209,7 @@ test('another device of the same account starts and continues a task on its owne
   const missing = await a.receipt(removed.id);
   assert.equal(missing.state, 'failed');
   assert.match(missing.detail, /重新选择/);
+  assert.equal((await targetFor(a)).group.id, project.id);
   assert.throws(() => b.store.task(removed.id));
   assert.equal((await a.turns(b.id, coding.id)).items[0].engine, 'claude');
   assert.equal(a.store.projects().length, 0);
@@ -212,6 +225,7 @@ test('another device of the same account starts and continues a task on its owne
   await a.dispatch(b.id, retired);
   b.store.removeProject(project.id);
   await b.sync();
+  assert.equal(await targetFor(a), null, 'a removed project falls back to ordinary local chat');
   assert.equal((await a.receipt(retired.id)).state, 'failed');
   assert.throws(() => b.store.task(retired.id));
   a.capabilities = a.capabilities.filter(c => c !== 'project-branches');

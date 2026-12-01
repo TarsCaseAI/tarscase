@@ -9,6 +9,7 @@ const integration = require('./task-integration.cjs');
 const conversationFork = require('./conversation-fork.cjs');
 const publish = require('./git-publish.cjs');
 const reviewIndex = require('./review.cjs');
+const { RemoteOutbox } = require('./remote-outbox.cjs');
 const { engineId } = require('./engines.cjs');
 const taskColumns = `id TEXT PRIMARY KEY, project TEXT REFERENCES projects(id),
   title TEXT NOT NULL, folder TEXT NOT NULL, base TEXT, target TEXT,
@@ -58,6 +59,7 @@ class Workspace {
         throw Error('此工作区来自更新版本，请升级应用。');
       this.db.exec('PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE');
       this.migrate();
+      this.remoteOutbox = new RemoteOutbox(this.db);
       this.db.exec('PRAGMA user_version=2; COMMIT; PRAGMA foreign_keys=ON');
     } catch (error) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
@@ -121,6 +123,8 @@ class Workspace {
       CREATE INDEX IF NOT EXISTS task_navigation ON tasks(archived,created DESC)`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS project_preferences(
       project TEXT PRIMARY KEY REFERENCES projects(id), name TEXT, default_branch TEXT, removed INTEGER NOT NULL DEFAULT 0)`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS received_jobs(destination TEXT,id TEXT,digest TEXT,permission TEXT,PRIMARY KEY(destination,id));
+      CREATE INDEX IF NOT EXISTS received_jobs_id ON received_jobs(id)`);
     for (const flag of ['pinned', 'unread'])
       if (!columns.some(c => c.name === flag))
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${flag} INTEGER NOT NULL DEFAULT 0`);

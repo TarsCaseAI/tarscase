@@ -448,7 +448,7 @@ const deviceSettings = (() => {
       $('saveDevice').disabled = false;
     }
   };
-  function openRemote(device, group = ordinary) {
+  function openRemote(device, group) {
     $('machineSettings').close();
     $('accountDialog').close();
     showRemote(device, group);
@@ -647,5 +647,5 @@ const deviceSettings = (() => {
     controls();
     if (deliveries.get(view.key) === delivery) watch(remoteView, delivery);
   }
-  return { open, openRemote, render, general, selectComposer, updateDevice, projectOptions, composerControls, send };
+  return { open, openRemote, render, general, ordinary, selectComposer, updateDevice, projectOptions, composerControls, send };
 })();

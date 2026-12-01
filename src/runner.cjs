@@ -517,6 +517,11 @@ class Runner {
     const task = this.activeTask();
     if (task) this.workspace.setSetting('desktop.backgroundTask', task.id);
   }
+  lastLocalStart() {
+    return this.db.prepare(`SELECT t.project,t.created FROM submissions s JOIN tasks t ON t.id=s.task
+      WHERE s.id=s.task AND s.draft IS NULL AND NOT EXISTS(SELECT 1 FROM received_jobs r WHERE r.id=s.id)
+      ORDER BY t.created DESC,t.rowid DESC LIMIT 1`).get();
+  }
   reconnectTask() {
     const saved = this.workspace.getSetting('desktop.backgroundTask');
     const task =

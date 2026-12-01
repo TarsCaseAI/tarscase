@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
 const { Workspace } = require('./workspace.cjs');
 const { Runner } = require('./runner.cjs');
-const { RemoteOutbox, validRemoteJob } = require('./remote-outbox.cjs');
+const { generalProject, validRemoteJob } = require('./remote-outbox.cjs');
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 function accountKey(account) {
   if (
@@ -129,16 +129,13 @@ class MachineClient {
     this.error = '';
     this.sentCatalog = null;
     store.db.exec(
-      'CREATE TABLE IF NOT EXISTS received_jobs(destination TEXT,id TEXT,digest TEXT,permission TEXT,PRIMARY KEY(destination,id))',
-    );
-    store.db.exec(
       'CREATE TABLE IF NOT EXISTS decision_acks(destination TEXT,id TEXT,data TEXT,PRIMARY KEY(destination,id))',
     );
     this.approvalTickets = new Map();
     this.registrySetting =
       'machine.destination.' + hash(this.url + '|' + this.id);
     this.destination = store.getSetting(this.registrySetting);
-    this.outgoing = new RemoteOutbox(store.db);
+    this.outgoing = store.remoteOutbox;
     store.db.exec(
       'CREATE TABLE IF NOT EXISTS synced_turns(destination TEXT,run TEXT,PRIMARY KEY(destination,run))',
     );
@@ -252,7 +249,7 @@ class MachineClient {
     }
     if (chats.length)
       projects.push({
-        id: '00000000-0000-4000-8000-000000000000',
+        id: generalProject,
         name: '普通对话',
         tasks: chats,
       });
@@ -575,13 +572,15 @@ class MachineClient {
     if (row.state === 'failed') throw Error(row.detail);
     return row;
   }
-  receipt(id, localOnly = false) {
+  async receipt(id, localOnly = false) {
     this.controller.signal.throwIfAborted();
     this.proof();
-    const local = this.destination && this.outgoing.get(this.destination, id);
-    if (localOnly) return Promise.resolve(local || null);
-    if (local && local.state !== 'waiting') return Promise.resolve(local);
-    return this.read('/v1/jobs/' + encodeURIComponent(id));
+    const scope = this.destination;
+    const local = scope && this.outgoing.get(scope, id);
+    if (localOnly || (local && local.state !== 'waiting')) return local || null;
+    const receipt = await this.read('/v1/jobs/' + encodeURIComponent(id));
+    if (local && scope === this.destination) this.outgoing.applyReceipt(scope, id, receipt);
+    return receipt;
   }
   sync() {
     if (this.inFlight) return this.inFlight;
@@ -781,4 +780,25 @@ class MachineClient {
       ).catch(() => {});
   }
 }
-module.exports = { AccountSpaces, MachineClient, accountKey, endpoint };
+async function newChatTarget({ store, runner }, client) {
+  const local = runner.lastLocalStart();
+  const remote = store.remoteOutbox.latestStart();
+  if (!remote || (local && local.created >= remote.created))
+    return local?.project ? { project: local.project } : null;
+  if (!client || remote.destination !== client.destination) return null;
+  try {
+    if (!client.devices.length) await client.sync();
+    const device = client.state().devices.find(d => d.id === remote.target);
+    if (!device || remote.destination !== client.destination) return null;
+    const groups = await client.catalog(device.id);
+    if (remote.destination !== client.destination || client.controller.signal.aborted) return null;
+    if (remote.project === generalProject) return { device };
+    const group = remote.project ? groups.find(g => g.id === remote.project) :
+      groups.find(g => g.tasks.some(t => t.id === remote.task));
+    return group ? { device, group } : null;
+  } catch {
+    // A missing device or unavailable directory leaves the ordinary local composer available.
+    return null;
+  }
+}
+module.exports = { AccountSpaces, MachineClient, accountKey, endpoint, newChatTarget };

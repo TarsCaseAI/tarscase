@@ -27,6 +27,7 @@ const drafts = new Map();
 let projects = [];
 let chats = [];
 let draftKey = 'new:chat';
+const lastUsedTarget = Symbol('last used target');
 let navigationVersion = 0;
 const collapsedProjects = new Set();
 const basename = (folder) => folder.split(/[\\/]/).pop() || folder;
@@ -326,9 +327,15 @@ async function listTurns(more = false) {
 }
 async function listTasks(wanted = null, projectId = project?.id, submission = null) {
   const version = ++navigationVersion;
-  const navigation = await api.navigation(archivedOnly);
+  const navigation = await api.navigation(archivedOnly, projectId === lastUsedTarget);
   if (version !== navigationVersion) return;
   remoteView = null;
+  projects = navigation.projects;
+  chats = navigation.chats;
+  showMachineName(navigation.machineName);
+  const target = navigation.newChatTarget;
+  if (target?.device) return showRemote(target.device, target.group);
+  if (projectId === lastUsedTarget) projectId = target?.project;
   $('remoteActivity').hidden = true;
   document.querySelector('.composer-dock').classList.remove('remote');
   for (const id of ['remoteFeedback', 'remoteEngineChip', 'remoteProjectChip', 'remoteBranchChip']) $(id).hidden = true;
@@ -337,9 +344,6 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
   $('archive').hidden = false;
   $('worktreeRecovery').textContent = navigation.recoveryNotice || '';
   $('worktreeRecovery').hidden = !navigation.recoveryNotice;
-  projects = navigation.projects;
-  chats = navigation.chats;
-  showMachineName(navigation.machineName);
   project = projects.find((p) => p.id === projectId);
   const next = (project?.tasks ?? chats).find((t) => t.id === wanted);
   const key = next?.id ?? 'new:' + (project?.id || 'chat');
@@ -498,7 +502,7 @@ function selectDraft(key, submission) {
   $('approvalBox').hidden = true;
   chatImages.select(key);
 }
-function showRemote(device, group, remoteTask = null) {
+function showRemote(device, group = deviceSettings.ordinary, remoteTask = null) {
   ++navigationVersion;
   const key = ['remote', device.id, group.id, remoteTask?.id || 'new'].join('/');
   selectDraft(key);
@@ -590,7 +594,7 @@ $('newTask').onclick = () =>
   action(async () => {
     archivedOnly = false;
     $('sidebarSearch').value = '';
-    await listTasks(null, null);
+    await listTasks(null, lastUsedTarget);
     $('prompt').focus();
   });
 $('headerNewTask').onclick = () => action(async () => {
@@ -905,7 +909,8 @@ window.addEventListener(
       if (view?.target) {
         try { await sidebarMenu.follow(view.target); }
         catch (error) { await listTasks(); showError(error); }
-      } else await listTasks(previous?.id, previous?.project, previous ? saved : null);
+      } else if (previous) await listTasks(previous.id, previous.project, saved);
+      else await listTasks(null, lastUsedTarget);
       await engineSettings.openFirstRun();
       if (document.activeElement === document.body) $('prompt').focus();
     }),

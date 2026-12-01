@@ -31,6 +31,28 @@ test('pending deliveries retain the composer project after upgrading and clearin
   assert.equal(row.project, project);
   assert.equal(row.preview, null);
 });
+test('the latest accepted new chat survives later replies, delayed receipts and outbox pruning', async (t) => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { RemoteOutbox } = require('../src/remote-outbox.cjs');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const outbox = new RemoteOutbox(db), device = randomBytes(32).toString('hex');
+  const project = randomUUID();
+  let created = 0;
+  t.mock.method(Date, 'now', () => ++created);
+  const send = (task, project) => outbox.save('dir', device, { id: randomUUID(), task, project, engine: 'claude', prompt: 'one' });
+  const older = send(null, randomUUID());
+  const latest = send(null, project);
+  outbox.applyReceipt('dir', latest, { state: 'accepted' });
+  outbox.applyReceipt('dir', latest, { state: 'waiting' });
+  outbox.applyReceipt('dir', older, { state: 'accepted' });
+  for (let i = 0; i < 55; i++) outbox.applyReceipt('dir', send(older, null), { state: 'accepted' });
+  await outbox.reconcile('dir', []);
+  assert.equal(outbox.list('dir').length, 50);
+  assert.equal(outbox.get('dir', older), undefined);
+  assert.equal(outbox.get('dir', latest).state, 'accepted');
+  assert.equal(outbox.latestStart().project, project);
+});
 test('switching accounts while an engine runs preserves its result and holds its queued input', async (t) => {
   const { setTimeout: delay } = require('node:timers/promises');
   const dir = setup(),

@@ -10,6 +10,7 @@ const {
   MachineClient,
   accountKey,
   endpoint,
+  newChatTarget,
 } = require('./machines.cjs');
 const engines = require('./engines.cjs');
 const { CodexLogin, verificationUrl } = require('./codex-login.cjs');
@@ -283,7 +284,11 @@ else {
     });
     bindAccount('cancelSignIn', () => accounts.cancel());
     bind('projects', ({ store }) => store.projects());
-    bind('navigation', ({ store }, archived) => store.navigation(archived));
+    bind('navigation', async (space, archived, useLastTarget) => {
+      const navigation = space.store.navigation(archived);
+      if (useLastTarget === true) navigation.newChatTarget = await newChatTarget(space, machines);
+      return navigation;
+    });
     bind('updateProject', ({ store }, id, changes) => store.updateProject(id, changes));
     bind('removeProject', ({ store }, id) => store.removeProject(id));
     bind('archiveProject', ({ store, runner }, id) => store.archiveProject(id, task => runner.ensureSettled(task)));

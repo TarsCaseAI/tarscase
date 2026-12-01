@@ -25,8 +25,11 @@
 | 选择起点 | A 打开 B 的项目时读取本地分支。发送后 B 从选定分支创建独立工作树，保留该分支为合并目标。 | 在 B 创建一个含独有提交的开发分支，验证新任务的基准提交和合并目标。分支已删除时提示重选，旧端按原方式新建任务。 |
 | 审阅与推送 | A 的 Git 面板按文件查看 B 的差异。需要提交或推送时，在对话中让 B 上的 Agent 执行。 | 远端面板显示任务工作树的实际分支、合并目标和文件差异。Git 命令使用执行机器的仓库和凭据。 |
 | 新会话草稿 | 文字按账号保存在本机。切换目标机器、项目和窗口时共享同一份新会话草稿。 | 在 A 写好文字后选 B 的项目，关闭再打开 A，文字仍在。清空或发送成功时清理对应草稿，旧请求的回执保留后来输入的新文字。 |
+| 新对话的默认目标 | 新建页会选中当前账号在这台电脑上一次成功新建对话时使用的机器和项目。 | 从 A 在 B 的项目成功发起任务，再浏览另一个项目。点「新对话」或重启空闲客户端后，输入框仍显示 B 的原项目。移除该项目后回到本机普通对话。 |
 | 已有对话 | 各个对话在当前窗口分别保留输入中的文字，切回对话可继续输入。 | 从新建页打开一个已有对话，两边的输入互不覆盖。 |
 
 Lody 的本地项目在新建会话时选择执行机器上的分支，并支持通过 Agent 完成 Git 操作。[项目分支选择实现](https://github.com/LodyAI/Lody/blob/3647ed983f49b8b62cc4e8617359f93408009c31/packages/components/src/lib/chat-landing-git-state.ts) · [分支选择测试](https://github.com/LodyAI/Lody/blob/3647ed983f49b8b62cc4e8617359f93408009c31/packages/components/tests/chat-landing-defaults.test.ts) · [本地项目说明](https://github.com/LodyAI/Lody/blob/3647ed983f49b8b62cc4e8617359f93408009c31/site-docs/content/docs/zh/%28core-concepts%29/local-project.mdx)
 
 Lody 的新建页按工作区持久保存文本，各窗口共用。已有会话的普通文字由会话内存缓存保存。tarscase 的账号各有独立工作区，沿用同样的草稿范围。[新建页存储](https://github.com/LodyAI/Lody/blob/3647ed983f49b8b62cc4e8617359f93408009c31/packages/components/src/atoms/local-storage-cache.ts) · [跨窗口草稿测试](https://github.com/LodyAI/Lody/blob/3647ed983f49b8b62cc4e8617359f93408009c31/packages/components/tests/chat-landing-draft-persistence.test.tsx) · [会话文字缓存](https://github.com/LodyAI/Lody/blob/3647ed983f49b8b62cc4e8617359f93408009c31/packages/components/src/lib/session-text-draft-cache.ts)
+
+Lody 在新任务被接收后记录目标，并用机器和项目的 ID 恢复选择。tarscase 从当前账号的本机发送记录和远端回执中读取这个目标。[发送目标记录](https://github.com/LodyAI/Lody/blob/a9aea55cfa7bb7a720e678597a43f8271fe9bddf/packages/components/src/lib/chat-landing-defaults.ts) · [目标恢复测试](https://github.com/LodyAI/Lody/blob/a9aea55cfa7bb7a720e678597a43f8271fe9bddf/packages/components/tests/mobile-new-chat-project-options.test.ts)
