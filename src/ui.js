@@ -20,6 +20,7 @@ let project,
   tab = 'chat',
   busy = false;
 let reviewedHere = null,
+  pairState = null,
   remoteView = null,
   queuedInputs = [];
 const drafts = new Map();
@@ -181,15 +182,21 @@ function activitySummary() {
 }
 
 function controls() {
-  gitSidebar.setLocked(busy || running);
+  const pairLocked = pairPanel.locked(pairState);
+  gitSidebar.setLocked(busy || running || pairLocked);
   const closed =
     task && (task.archived || ['merged', 'discarded'].includes(task.state));
-  const locked = busy || !!closed || running;
-  $('prompt').readOnly = !!closed || busy;
+  const integrating = !!task?.integrating;
+  const locked = busy || !!closed || running || integrating || pairLocked;
+  $('prompt').readOnly = !!closed || busy || integrating || pairLocked;
   $('run').disabled =
-    busy || !!closed || (!$('prompt').value.trim() && !chatImages.count());
+    busy ||
+    !!closed ||
+    integrating ||
+    pairLocked ||
+    (!$('prompt').value.trim() && !chatImages.count());
   $('composerAdd').disabled = busy || !!closed;
-  $('runEngine').disabled = busy || !!task;
+  $('runEngine').disabled = busy || !!task || $('pairEnabled').checked;
   $('modelSwitch').disabled = busy || !!closed;
   $('composerPermissions').disabled = busy || !!closed;
   $('voiceInput').disabled = busy || !!closed;
@@ -206,11 +213,15 @@ function controls() {
   $('releaseTree').hidden = !task?.archived || !task.project || !!remoteView;
   if (!task) return;
   $('archive').textContent = task.archived ? '恢复任务' : '归档';
-  $('archive').disabled = busy || running;
+  $('archive').disabled = busy || running || integrating || pairPanel.active(pairState);
+  $('updateTask').disabled =
+    busy || !!closed || running || pairLocked || queuedInputs.length > 0;
+  $('updateTask').textContent = integrating ? '处理任务整合' : '更新任务分支';
   for (const id of ['review', 'discard'])
     $(id).disabled = locked || !task.project;
   $('merge').disabled =
-    locked || !reviewedHere || reviewedHere !== task.reviewed;
+    locked || !reviewedHere || reviewedHere !== task.reviewed ||
+    (pairState?.phase === 'approved' && reviewedHere !== pairState.reviews.at(-1)?.tip);
   $('state').textContent =
     (running ? runInfo?.activity || labels.running : labels[task.state]) || '';
   $('state').hidden = task.project === null && !running;
@@ -254,6 +265,21 @@ async function refreshOutput() {
   if (task?.id !== id || selectedRun !== turn || version !== outputVersion)
     return;
   if (data.unchanged) return;
+  pairState = data.pair;
+  if (pairState && pairState.owner === id) {
+    task.state = pairState.taskState;
+    task.reviewed = pairState.savedTip;
+    if (!task.reviewed) {
+      reviewedHere = null;
+      diff = '';
+    } else if (reviewedHere !== task.reviewed && pairState.phase === 'approved') {
+      const snapshot = await api.savedReview(id);
+      if (task?.id !== id || version !== outputVersion) return;
+      reviewedHere = snapshot?.tip;
+      diff = snapshot?.diff || '';
+    }
+  }
+  pairPanel.render(pairState);
   outputCursor = data.cursor;
   queuedInputs = data.pending || [];
   modelPicker.restore(data.modelOptions);
@@ -325,6 +351,7 @@ async function listTasks(wanted = null, projectId = project?.id) {
   const next = (project?.tasks ?? chats).find((t) => t.id === wanted);
   const key = next?.id ?? 'new:' + (project?.id || 'chat');
   if (key !== draftKey) {
+    $('pairEnabled').checked = false;
     drafts.set(draftKey, {
       text: $('prompt').value,
       permission: permissionMode(),
@@ -338,6 +365,8 @@ async function listTasks(wanted = null, projectId = project?.id) {
   }
   if (project) expandedProjects.add(project.id);
   if (next?.id !== task?.id) {
+    pairState = null;
+    pairPanel.render(null);
     outputCursor = null;
     reviewedHere = null;
     diff = '';
@@ -359,7 +388,7 @@ async function listTasks(wanted = null, projectId = project?.id) {
   }
   task = next;
   $('remoteContinue').hidden = true;
-  $('runEngine').value = task?.engine || engineSettings.preferred();
+  $('runEngine').value = task?.engine || ($('pairEnabled').checked ? 'codex' : engineSettings.preferred());
   engineSettings.modelLabel();
   timelineView.select(
     task
@@ -395,6 +424,7 @@ async function listTasks(wanted = null, projectId = project?.id) {
   $('firstOpen').hidden = !!task || !!project;
   $('projectChip').hidden = !project;
   $('branchChip').hidden = !project;
+  $('pairChoice').hidden = !!task || !project || archivedOnly;
   $('treeKind').textContent = task?.project ? '任务工作树' : '';
   $('branchChip').title = task?.project
     ? '合并目标分支 · ' + task.target
@@ -421,9 +451,10 @@ async function listTasks(wanted = null, projectId = project?.id) {
   $('target').textContent = project
     ? '工作树 · ' + task.target
     : '普通对话 · ' + navigation.machineName;
+  if (task.forkSource) $('target').textContent += ' · 分叉自「' + task.forkSource + '」';
   $('folder').hidden = !project;
   $('diffTab').hidden = !project;
-  document.querySelector('.task-actions').hidden = !project;
+  $('taskActions').hidden = !project;
   if (tab === 'log') await listTurns();
   await refreshOutput();
 }
@@ -444,7 +475,8 @@ async function showRemote(device, group, remoteTask) {
   ])
     $(id).hidden = true;
   document.querySelector('.tabs').hidden = true;
-  document.querySelector('.task-actions').hidden = true;
+  $('taskActions').hidden = true;
+  pairPanel.render(null);
   $('detailTitle').textContent = remoteTask.title;
   machineBrowser.remoteControls(device);
   $('chat').hidden = false;
@@ -647,6 +679,11 @@ async function sendMessage() {
     await engineSettings.open(engine, task?.id);
     return;
   }
+  const paired = !task && !!project && $('pairEnabled').checked;
+  if (paired && !(await engineSettings.ready('claude'))) {
+    await engineSettings.open('claude');
+    return;
+  }
   if (engine === 'deepseek' && chatImages.count())
     throw Error('DeepSeek 当前支持文本消息，请先移除图片。');
   const saved = await composerRecord('get');
@@ -664,6 +701,7 @@ async function sendMessage() {
           project: project?.id || null,
           branch: project ? $('baseBranch').value : null,
           engine,
+          ...(paired && { reviewWithClaude: true }),
         },
   };
   if (!saved) await composerRecord('put', request);
@@ -778,7 +816,7 @@ window.addEventListener(
 );
 let polling = false;
 setInterval(async () => {
-  if (!task || (!running && !queuedInputs.length) || busy || polling) return;
+  if (!task || (!running && !queuedInputs.length && !pairPanel.active(pairState)) || busy || polling) return;
   polling = true;
   try {
     await refreshOutput();

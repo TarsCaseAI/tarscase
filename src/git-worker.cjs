@@ -5,7 +5,18 @@ const {
   parentPort,
 } = require('node:worker_threads');
 const { Workspace } = require('./workspace.cjs');
-const methods = new Set(['previewReview', 'review', 'savedReview', 'merge']);
+const methods = new Set([
+  'previewReview',
+  'review',
+  'savedReview',
+  'merge',
+  'integrationStatus',
+  'integrate',
+  'previewFork',
+  'forkConversation',
+  'preparePairedReview',
+  'checkPairedReview',
+]);
 if (!isMainThread && workerData?.gitOperation) {
   const { data, method, args } = workerData;
   let store;

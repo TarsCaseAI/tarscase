@@ -141,7 +141,7 @@ test('same-account machines observe a live tool and deliver one decision to its 
     'applied',
   );
   assert.equal(
-    (await a.turns(b.id, task.id))[0].reply,
+    (await a.turns(b.id, task.id)).items[0].reply,
     'Preparing edit\n\nallow',
   );
   const second = b.runner.submit(task.id, 'again', [], randomUUID(), 'ask');

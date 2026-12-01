@@ -278,6 +278,8 @@ function invocation(
       ? 'default'
       : task.project === null
         ? ''
+        : task.reviewer
+          ? 'Read,Glob,Grep,Bash'
         : 'Read,Glob,Grep,Edit,Write',
     ...model,
     ...(options?.effort ? ['--effort', options.effort] : []),

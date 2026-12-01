@@ -124,14 +124,14 @@ test('another device of the same account starts and continues a task on its owne
   };
   await wait();
   assert.equal((await a.receipt(job.id)).state, 'accepted');
-  assert.equal((await a.turns(b.id, job.id))[0].reply, 'first hello');
+  assert.equal((await a.turns(b.id, job.id)).items[0].reply, 'first hello');
   const next = { ...job, id: randomUUID(), task: job.id, prompt: 'again' };
   await a.dispatch(b.id, next);
   await b.sync();
   await wait();
   const turns = await a.turns(b.id, job.id);
   assert.deepEqual(
-    turns.map((t) => t.reply),
+    turns.items.map((t) => t.reply),
     ['continued again', 'first hello'],
   );
   assert.equal(b.store.task(job.id).engine, 'deepseek');
@@ -168,6 +168,6 @@ test('another device of the same account starts and continues a task on its owne
   await wait();
   assert.notEqual(b.store.task(coding.id).folder, repo);
   assert.equal(b.store.task(coding.id).project, project.id);
-  assert.equal((await a.turns(b.id, coding.id))[0].engine, 'claude');
+  assert.equal((await a.turns(b.id, coding.id)).items[0].engine, 'claude');
   assert.equal(a.store.projects().length, 0);
 });

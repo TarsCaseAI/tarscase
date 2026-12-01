@@ -154,18 +154,26 @@ const timelineView = (() => {
     const tools = disclosure('turn-tools'),
       changes = disclosure('turn-changes');
     article.append(author, tools, answer, changes);
+    let fork;
+    if (s.local) {
+      fork = node('button', '从这轮分叉', 'text-button');
+      fork.onclick = () => openFork(s.local, turn.id);
+      article.append(fork);
+    }
     if (turn.truncated)
       article.append(node('small', '此回复仅显示已同步的前 131072 个字符。'));
     fragment.append(article);
-    const row = { status, answer, tools, changes };
+    const row = { status, answer, tools, changes, fork };
     s.rows.set(turn.seq, row);
     return row;
   }
   async function read(s, older) {
-    const items = await s.load(
+    const page = await s.load(
       older && Number.isFinite(s.oldest) ? s.oldest : undefined,
     );
     if (s !== source) return;
+    const items = page.items ?? page;
+    const hasMore = page.items ? !!page.hasMore : items.length === 10;
     const scroller = $('details');
     const height = scroller.scrollHeight,
       top = scroller.scrollTop;
@@ -174,7 +182,7 @@ const timelineView = (() => {
     if (
       !older &&
       s.rows.size &&
-      items.length === 10 &&
+      hasMore &&
       items.at(-1).seq > s.newest
     ) {
       s.rows.clear();
@@ -198,7 +206,9 @@ const timelineView = (() => {
         else row.answer.textContent = reply;
         row.text = reply;
       }
-      row.status.textContent = labels[turn.state] || turn.state;
+      if (row.fork) row.fork.hidden = turn.state !== 'done';
+      row.status.textContent =
+        (turn.inherited ? '继承 · ' : '') + (labels[turn.state] || turn.state);
       if (
         turn.state === 'interrupted' &&
         turn.detail &&
@@ -212,7 +222,7 @@ const timelineView = (() => {
     }
     if (older) $('conversationTurns').prepend(fragment);
     else $('conversationTurns').append(fragment);
-    if (extend) s.more = items.length === 10;
+    if (extend) s.more = hasMore;
     $('olderTurns').hidden = !s.more;
     $('olderTurns').textContent = '加载更早的消息';
     $('timelineStatus').textContent = s.rows.size

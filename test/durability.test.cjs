@@ -421,7 +421,7 @@ test('same-registry rollback repairs an interior history gap without dispatching
   for (let i = 0; i < 3; i++) insert.run(randomUUID(), task.id);
   await a.sync();
   await b.sync();
-  assert.equal((await b.turns(a.id, task.id)).length, 3);
+  assert.equal((await b.turns(a.id, task.id)).items.length, 3);
   await service.closeDirectory();
   const old = new DatabaseSync(file);
   old.prepare('DELETE FROM turns WHERE device=? AND seq=2').run(a.id);
@@ -432,7 +432,7 @@ test('same-registry rollback repairs an interior history gap without dispatching
   b.token = null;
   a.receive = () => assert.fail('history repair dispatched work');
   await a.sync();
-  assert.equal((await b.turns(a.id, task.id)).length, 3);
+  assert.equal((await b.turns(a.id, task.id)).items.length, 3);
   await b.read('/v1/machines/' + a.id, 'DELETE');
   await assert.rejects(a.sync(), /撤销/);
 });

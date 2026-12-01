@@ -190,7 +190,7 @@ test('two installations browse the same account, including offline history, whil
   assert.equal(catalog[0].tasks[0].title, '设计笔记');
   assert.ok(!JSON.stringify(catalog).includes('private'));
   const turns = await b.turns(a.id, task);
-  assert.equal(turns[0].reply, '完成');
+  assert.equal(turns.items[0].reply, '完成');
   const regular = a.store.createChat('截图问题');
   a.store.db
     .prepare(
@@ -202,7 +202,7 @@ test('two installations browse the same account, including offline history, whil
     (group) => group.name === '普通对话',
   );
   assert.equal(chatGroup.tasks[0].id, regular.id);
-  assert.equal((await b.turns(a.id, regular.id))[0].reply, '已回答');
+  assert.equal((await b.turns(a.id, regular.id)).items[0].reply, '已回答');
   const stranger = await machine('desk', 'bob');
   assert.equal(stranger.state().devices.length, 1);
   await assert.rejects(stranger.catalog(a.id));
@@ -210,7 +210,7 @@ test('two installations browse the same account, including offline history, whil
   now += 90000;
   await b.sync();
   assert.equal(b.state().devices.find((d) => d.id === a.id).online, false);
-  assert.equal((await b.turns(a.id, task))[0].prompt, '你好');
+  assert.equal((await b.turns(a.id, task)).items[0].prompt, '你好');
   const oldToken = b.token;
   now += 31 * 60000;
   assert.equal(
@@ -221,7 +221,7 @@ test('two installations browse the same account, including offline history, whil
     ).status,
     401,
   );
-  assert.equal((await b.turns(a.id, task))[0].reply, '完成');
+  assert.equal((await b.turns(a.id, task)).items[0].reply, '完成');
   const add = a.store.db.prepare(
     'INSERT INTO runs(id,task,prompt,state,started,reply) VALUES(?,?,?,?,?,?)',
   );
@@ -231,15 +231,146 @@ test('two installations browse the same account, including offline history, whil
   await a.sync();
   await a.sync();
   const newest = await b.turns(a.id, task);
-  assert.equal(newest.length, 10);
-  assert.equal(newest[0].prompt, 'turn 12');
-  const older = await b.turns(a.id, task, newest.at(-1).seq);
-  assert.deepEqual(
-    older.map((turn) => turn.prompt),
-    ['turn 2', 'turn 1', '你好'],
-  );
+  assert.equal(newest.items.length, 13);
+  assert.equal(newest.hasMore, false);
+  assert.equal(newest.nextCursor, newest.items.at(-1).seq);
+  assert.equal(newest.items[0].prompt, 'turn 12');
+  assert.equal(newest.items.at(-1).prompt, '你好');
   await a.disconnect();
   await assert.rejects(a.catalog(b.id));
+});
+
+test('history paging returns hasMore and cursors while older clients keep the bare list', async (t) => {
+  const dir = setup();
+  let now = Date.now();
+  const service = createDirectory({
+    file: path.join(dir, 'registry.sqlite'),
+    now: () => now,
+    verify: async (provider, credential) => {
+      if (credential !== 'alice') throw Error('invalid');
+      return { owner: 'github:alice', expires: now + 3600000 };
+    },
+  });
+  await new Promise((resolve) => service.listen(0, '127.0.0.1', resolve));
+  const clients = [];
+  t.after(async () => {
+    for (const { client, store } of clients) {
+      client.stop();
+      store.close();
+    }
+    await service.closeDirectory();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const url = 'http://127.0.0.1:' + service.address().port;
+  const project = randomUUID(),
+    task = randomUUID();
+  async function machine(name, seed = false) {
+    const store = new Workspace(path.join(dir, name));
+    const { Runner } = require('../src/runner.cjs');
+    new Runner(store, () => {
+      throw Error('unused CLI');
+    });
+    if (seed) {
+      store.db.prepare('INSERT INTO projects VALUES (?,?)').run(project, 'local');
+      store.db
+        .prepare(
+          'INSERT INTO tasks(id,project,title,folder,base,target,state,created) VALUES(?,?,?,?,?,?,?,?)',
+        )
+        .run(task, project, '分页测试', 'private path', 'base', 'main', 'open', 1);
+      for (let i = 1; i <= 7; i++)
+        store.db
+          .prepare(
+            'INSERT INTO runs(id,task,prompt,state,started,reply) VALUES(?,?,?,?,?,?)',
+          )
+          .run(randomUUID(), task, 'turn ' + i, 'done', now + i, 'reply ' + i);
+    }
+    const client = new MachineClient({
+      url,
+      key: randomBytes(32).toString('hex'),
+      name,
+      store,
+      proof: () => ({
+        provider: 'github',
+        credential: 'alice',
+        owner: 'github:alice',
+      }),
+    });
+    clients.push({ client, store });
+    await client.sync();
+    return client;
+  }
+  const a = await machine('desk', true),
+    b = await machine('laptop');
+  const auth = { Authorization: 'Bearer ' + b.token };
+  const bare = await (
+    await fetch(url + '/v1/machines/' + a.id + '/tasks/' + task + '/turns', {
+      headers: auth,
+    })
+  ).json();
+  assert.ok(Array.isArray(bare), 'legacy shape without limit stays a bare list');
+  const first = await (
+    await fetch(
+      url +
+        '/v1/machines/' +
+        a.id +
+        '/tasks/' +
+        task +
+        '/turns?limit=3',
+      { headers: auth },
+    )
+  ).json();
+  assert.equal(first.items.length, 3);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.nextCursor, first.items.at(-1).seq);
+  const second = await (
+    await fetch(
+      url +
+        '/v1/machines/' +
+        a.id +
+        '/tasks/' +
+        task +
+        '/turns?limit=3&before=' +
+        first.nextCursor,
+      { headers: auth },
+    )
+  ).json();
+  assert.equal(second.items.length, 3);
+  assert.equal(second.hasMore, true);
+  const last = await (
+    await fetch(
+      url +
+        '/v1/machines/' +
+        a.id +
+        '/tasks/' +
+        task +
+        '/turns?limit=100&before=' +
+        second.nextCursor,
+      { headers: auth },
+    )
+  ).json();
+  assert.equal(last.items.length, 1);
+  assert.equal(last.hasMore, false);
+  const clamped = await (
+    await fetch(
+      url +
+        '/v1/machines/' +
+        a.id +
+        '/tasks/' +
+        task +
+        '/turns?limit=5000',
+      { headers: auth },
+    )
+  ).json();
+  assert.equal(clamped.items.length, 7, 'limit clamps to 100');
+  const page = await b.turns(a.id, task);
+  assert.equal(page.items.length, 7);
+  assert.equal(page.hasMore, false);
+  assert.equal(page.nextCursor, page.items.at(-1).seq);
+  b.capabilities = b.capabilities.filter((c) => c !== 'history-paging');
+  const legacy = await b.turns(a.id, task);
+  assert.equal(legacy.items.length, 7);
+  assert.equal(legacy.hasMore, false);
+  assert.equal(legacy.nextCursor, legacy.items.at(-1).seq);
 });
 
 test('GitHub directory verification binds the account to the configured OAuth app', async (t) => {

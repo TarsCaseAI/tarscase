@@ -5,6 +5,20 @@ const { createHash } = require('node:crypto');
 const { promisify } = require('node:util');
 const execute = promisify(execFile);
 
+function git(folder, ...args) {
+  try {
+    return execFileSync('git', ['--no-pager', '-C', folder, ...args], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 90000,
+      maxBuffer: 24 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trimEnd();
+  } catch (error) {
+    throw new Error(String(error.stderr || error.message).trim().slice(-3000));
+  }
+}
+
 let gitWorkers = 0;
 const waiting = [];
 async function readGit(folder, ...args) {
@@ -357,6 +371,7 @@ async function boundedPatch(folder, args, noIndex = false) {
   }
 }
 module.exports = {
+  git,
   boundedPatch,
   readGit,
   parseStatus,

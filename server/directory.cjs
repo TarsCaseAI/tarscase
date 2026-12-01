@@ -291,6 +291,7 @@ function createDirectory({
           'device-revoke',
           'delivery-grants',
           'diagnostics',
+          'history-paging',
         ],
       };
     }
@@ -672,12 +673,28 @@ function createDirectory({
         const before = number(
           Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER),
         );
-        return db
+        // History paging: clients that send `limit` read the paged contract
+        // `{items, hasMore, nextCursor}`; older clients keep the bare list.
+        const paging = url.searchParams.has('limit');
+        const limit = paging
+          ? Math.min(
+              100,
+              Math.max(1, Number(url.searchParams.get('limit')) || 20),
+            )
+          : 10;
+        const rows = db
           .prepare(
-            'SELECT content FROM turns WHERE owner=? AND device=? AND task=? AND seq<? ORDER BY seq DESC LIMIT 10',
+            'SELECT content FROM turns WHERE owner=? AND device=? AND task=? AND seq<? ORDER BY seq DESC LIMIT ?',
           )
-          .all(owner, m.id, parts[5], before)
+          .all(owner, m.id, parts[5], before, limit + 1)
           .map((row) => JSON.parse(row.content));
+        if (!paging) return rows.slice(0, limit);
+        const items = rows.slice(0, limit);
+        return {
+          items,
+          hasMore: rows.length > limit,
+          nextCursor: items.length ? items.at(-1).seq : null,
+        };
       }
     }
     reject(404, '无此接口。');

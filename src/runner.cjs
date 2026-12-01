@@ -7,6 +7,7 @@ const { validatePermission, readModelOptions } = require('./engines.cjs');
 const { createEngineAgent } = require('./acp-agent.cjs');
 const { AcpTurn } = require('./acp-client.cjs');
 const { startChanges, finishChanges } = require('./turn-changes.cjs');
+const { visibleRuns, historyPrompt } = require('./conversation-fork.cjs');
 
 const { ownership } = require('./process-guard.cjs');
 const threadId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -32,6 +33,7 @@ class Runner {
     this.sessions = new Map();
     this.unwritten = new Map();
     this.db = workspace.db;
+    this.pair = new (require('./paired-review.cjs').PairedReview)(this);
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.migrate();
@@ -136,10 +138,12 @@ class Runner {
       throw Error('无效的历史位置。');
     const turns = this.db
       .prepare(
-        'SELECT r.rowid AS seq,r.id,r.prompt,r.reply,r.state,r.detail,r.started,r.change_note AS changeNote,t.engine FROM runs r JOIN tasks t ON t.id=r.task WHERE r.task=? AND r.rowid<? ORDER BY r.rowid DESC LIMIT 10',
+        `SELECT r.rowid AS seq,r.task AS owner,r.id,r.prompt,r.reply,r.state,r.detail,r.started,r.change_note AS changeNote,t.engine
+        FROM runs r JOIN tasks t ON t.id=r.task WHERE r.id IN (${visibleRuns}) AND r.rowid<? ORDER BY r.rowid DESC LIMIT 10`,
       )
-      .all(task, before);
+      .all(task, task, before);
     for (const turn of turns) {
+      turn.inherited = turn.owner !== task;
       turn.reply = this.reply(turn);
       turn.imageCount =
         this.db
@@ -160,9 +164,9 @@ class Runner {
   turnPatch(task, run, path) {
     const row = this.db
       .prepare(
-        'SELECT patch FROM run_changes c JOIN runs r ON r.id=c.run WHERE r.task=? AND r.id=? AND c.path=?',
+        `SELECT patch FROM run_changes WHERE run IN (${visibleRuns}) AND run=? AND path=?`,
       )
-      .get(task, run, path);
+      .get(task, task, run, path);
     if (!row) throw Error('当前对话没有这条文件差异。');
     return row.patch;
   }
@@ -225,7 +229,10 @@ class Runner {
       project: creation.project ?? null,
       branch: creation.branch ?? null,
       engine: creation.engine,
+      ...(creation.reviewWithClaude === true && {reviewWithClaude:true}),
     };
+    if (source?.reviewWithClaude && (!source.project || source.engine !== 'codex'))
+      throw Error('独立复核需要本机 Codex 项目任务。');
     if (
       source &&
       (id !== task || !['codex', 'claude', 'deepseek'].includes(source.engine))
@@ -255,6 +262,7 @@ class Runner {
     if (saved && saved.digest !== digest)
       throw Error('消息编号已用于不同的内容或设置。');
     if (saved && !saved.draft) return id;
+    this.pair.checkInput(task,id);
     if (!saved) {
       if (this.slots.queued() >= 256)
         throw Error('待处理消息已达上限，请先处理已有队列。');
@@ -329,6 +337,7 @@ class Runner {
           options && JSON.stringify(options),
         );
       this.db.prepare('UPDATE submissions SET draft=NULL WHERE id=?').run(id);
+      if (source?.reviewWithClaude) this.pair.enroll(task,prompt,permission,options);
       this.db.exec('COMMIT');
     } catch (error) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
@@ -606,6 +615,7 @@ class Runner {
       this.continuing.add(row.task);
       this.continueQueue(row.task);
     }
+    if (row) this.pair.kick(row.task);
     this.onSettled();
   }
   answerApproval(task, run, id, allow) {
@@ -617,8 +627,8 @@ class Runner {
   images(task, run) {
     if (
       !this.db
-        .prepare('SELECT 1 FROM runs WHERE task=? AND id=?')
-        .get(task, run)
+        .prepare(`SELECT 1 FROM runs WHERE id=? AND id IN (${visibleRuns})`)
+        .get(run, task, task)
     )
       throw Error('当前对话没有这条记录。');
     return this.storedImages(run);
@@ -636,6 +646,8 @@ class Runner {
     if (!queued)
       return this.submit(taskId, input, images, id, permission, options);
     const task = this.workspace.editable(taskId);
+    this.pair.checkInput(taskId,id);
+    task.reviewer = !!this.pair.owner(taskId);
     const prompt = field(
       input || (images.length ? '请看这张图片。' : ''),
       64000,
@@ -660,6 +672,10 @@ class Runner {
           data: bytes.toString('base64'),
         })),
       ];
+      const history = historyPrompt(this, taskId, thread);
+      if (history) content.unshift({ type: 'text', text: history });
+      const brief = this.pair.context(taskId,id);
+      if (brief) content.unshift({type:'text',text:brief});
       this.db.exec('BEGIN IMMEDIATE');
       try {
         if (
@@ -817,6 +833,7 @@ class Runner {
                   ? '引擎已超过两分钟没有更新'
                   : '运行中'
         : null;
+    const pair = this.pair.view(task);
     const cursor =
       view?.summary &&
       JSON.stringify([
@@ -826,11 +843,13 @@ class Runner {
         session?.approval?.id,
         activity,
         this.queueErrors.get(task),
+        pair?.version,
         this.db.prepare('SELECT n FROM queue_revision WHERE task=?').get(task)
           ?.n,
       ]);
     if (cursor && cursor === view.cursor) return { unchanged: true, cursor };
     const result = {
+      pair,
       cursor,
       run: run ?? null,
       log: '',
@@ -841,9 +860,15 @@ class Runner {
       pending: this.pending(task),
       queueError: this.queueErrors.get(task),
     };
-    result.modelOptions = JSON.parse(
-      (result.pending.at(-1) || latest)?.model_options || null,
-    );
+    const selection =
+      result.pending.at(-1) ||
+      latest ||
+      this.db
+        .prepare(
+          'SELECT r.model_options FROM conversation_forks f JOIN runs r ON r.id=f.through_run WHERE f.task=?',
+        )
+        .get(task);
+    result.modelOptions = JSON.parse(selection?.model_options || null);
     result.activity = activity;
     if (!run) return result;
     if (view?.summary) {

@@ -210,13 +210,17 @@ function gitOperation({ store, runner }, method, task, ...args) {
   const serial = hostStore.getSetting('oauth.session');
   return require('./git-worker.cjs').execute(
     store,
-    task,
+    method === 'forkConversation' ? args[1] : task,
     method,
     [task, ...args],
     () => {
       requireSameSession(serial);
-      if (method === 'merge') runner.ensureSettled(task);
-      else if (method !== 'savedReview') runner.ensureIdle(task);
+      if (method === 'merge' || method === 'integrate')
+        runner.ensureSettled(task);
+      else if (
+        !['savedReview', 'previewFork', 'forkConversation'].includes(method)
+      )
+        runner.ensureIdle(task);
     },
   );
 }
@@ -262,7 +266,11 @@ else {
     );
 
     bindAccount('accountStatus', () => accounts.status());
-    bindAccount('enterWorkspace', () => accounts.enterWorkspace());
+    bindAccount('enterWorkspace', async () => {
+      const result = await accounts.enterWorkspace();
+      spaces.get(accounts.requireWorkspace()).runner.pair.recover();
+      return result;
+    });
     bindAccount('verifyAccount', () => accounts.verify());
     bindAccount('signIn', (provider) => accounts.login(provider));
     bindAccount('signOut', () => {
@@ -604,6 +612,8 @@ else {
     );
     bind('withdrawInput', ({ runner }, task, id) => runner.withdraw(task, id));
     bind('resumeQueue', ({ runner }, task) => runner.resumeQueue(task));
+    bind('retryPair', ({runner},task) => runner.pair.retry(task));
+    bind('stopPair', ({runner},task) => runner.pair.stop(task));
     bind('stop', ({ runner }, task) => runner.stop(task));
     bind('savedReview', (space, task) =>
       gitOperation(space, 'savedReview', task),
@@ -625,6 +635,18 @@ else {
       return gitOperation(space, 'review', task, plan);
     });
     bind('merge', (space, task) => gitOperation(space, 'merge', task));
+    bind('previewFork', (space, task, run) =>
+      gitOperation(space, 'previewFork', task, run),
+    );
+    bind('forkConversation', (space, task, run, id, expected) =>
+      gitOperation(space, 'forkConversation', task, run, id, expected),
+    );
+    bind('integrationStatus', (space, task) =>
+      gitOperation(space, 'integrationStatus', task),
+    );
+    bind('integrate', (space, task, action, expected, file, choice) =>
+      gitOperation(space, 'integrate', task, action, expected, file, choice),
+    );
     bind('discard', ({ store, runner }, task) => {
       runner.ensureSettled(task);
       store.discard(task);

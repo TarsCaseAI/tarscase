@@ -2,9 +2,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { execFileSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const panel = require('./git-panel.cjs');
+const { git } = panel;
+const integration = require('./task-integration.cjs');
+const conversationFork = require('./conversation-fork.cjs');
 const publish = require('./git-publish.cjs');
 const reviewIndex = require('./review.cjs');
 const { engineId } = require('./engines.cjs');
@@ -12,27 +14,26 @@ const taskColumns = `id TEXT PRIMARY KEY, project TEXT REFERENCES projects(id),
   title TEXT NOT NULL, folder TEXT NOT NULL, base TEXT, target TEXT,
   state TEXT NOT NULL, reviewed TEXT, created INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0`;
 
-function git(folder, ...args) {
-  try {
-    return execFileSync('git', ['--no-pager', '-C', folder, ...args], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 90000,
-      maxBuffer: 24 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trimEnd();
-  } catch (error) {
-    throw new Error(
-      String(error.stderr || error.message)
-        .trim()
-        .slice(-3000),
-    );
-  }
-}
 function field(value, max) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max)
     throw new Error('请输入有效内容，最多 ' + max + ' 个字符。');
   return value.trim();
+}
+// Reject branch names that git itself refuses or that would act as options or
+// ref patterns inside later `git show-ref refs/heads/<name>` arguments.
+function refName(value) {
+  const name = field(value, 32767);
+  if (
+    name.startsWith('-') ||
+    name.endsWith('.') ||
+    name.endsWith('/') ||
+    name.includes('..') ||
+    name.includes('//') ||
+    name.includes('@{') ||
+    /[ ~^:?*[\\\u0000-\u001f\u007f]/.test(name)
+  )
+    throw new Error('分支名称无效，请选择现有本地分支。');
+  return name;
 }
 function at(folder) {
   return fs.realpathSync.native(folder);
@@ -105,6 +106,13 @@ class Workspace {
       .exec(`CREATE TABLE IF NOT EXISTS git_intents(task TEXT PRIMARY KEY,kind TEXT NOT NULL,plan TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS publications(scope TEXT,kind TEXT,request TEXT,result TEXT,PRIMARY KEY(scope,kind));
       CREATE TABLE IF NOT EXISTS archived_trees(task TEXT PRIMARY KEY,tip TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS conversation_forks(task TEXT PRIMARY KEY,source TEXT NOT NULL,through_run TEXT NOT NULL,code_tip TEXT,codex_profile TEXT);
+      CREATE TABLE IF NOT EXISTS fork_turns(task TEXT NOT NULL,run TEXT NOT NULL,PRIMARY KEY(task,run));
+      CREATE TABLE IF NOT EXISTS paired_tasks(task TEXT PRIMARY KEY,requirement TEXT NOT NULL,phase TEXT NOT NULL,
+        implementation TEXT NOT NULL,message TEXT NOT NULL,permission TEXT,options TEXT,review TEXT,issue TEXT);
+      CREATE TABLE IF NOT EXISTS paired_reviews(id TEXT PRIMARY KEY,task TEXT NOT NULL,base TEXT NOT NULL,
+        tip TEXT NOT NULL,report TEXT);
+      CREATE INDEX IF NOT EXISTS paired_reviews_task ON paired_reviews(task);
       CREATE TABLE IF NOT EXISTS catalog_clock(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
       INSERT OR IGNORE INTO catalog_clock VALUES(1,0);
       CREATE INDEX IF NOT EXISTS task_navigation ON tasks(archived,created DESC)`);
@@ -137,7 +145,9 @@ class Workspace {
     const byId = new Map(projects.map((project) => [project.id, project]));
     const tasks = this.db
       .prepare(
-        `SELECT id, project, title, state, target, reviewed, archived, created, engine
+        `SELECT id, project, title, state, target, reviewed, archived, created, engine,
+        EXISTS(SELECT 1 FROM git_intents WHERE task=tasks.id AND kind='integrate') AS integrating,
+        (SELECT parent.title FROM conversation_forks f JOIN tasks parent ON parent.id=f.source WHERE f.task=tasks.id) AS forkSource
       FROM tasks WHERE archived=? ORDER BY created DESC, rowid DESC`,
       )
       .all(Number(archived));
@@ -160,7 +170,9 @@ class Workspace {
         )
         .concat(
           this.db
-            .prepare('SELECT task,kind FROM git_intents')
+            .prepare(
+              "SELECT task,kind FROM git_intents WHERE kind!='integrate'",
+            )
             .all()
             .map(
               (r) =>
@@ -250,7 +262,7 @@ class Workspace {
     const target =
       branch == null
         ? git(project.folder, 'branch', '--show-current')
-        : field(branch, 32767);
+        : refName(branch);
     if (!target) throw new Error('请选择作为任务起点的本地分支。');
     const base = git(
       project.folder,
@@ -269,16 +281,16 @@ class Workspace {
       )
     )
       throw Error('同名工作树或分支已经存在，请核对。');
-    const created = Date.now();
+    const intent = { id, project: projectId, title, base, target, engine, created: Date.now() };
+    this.recordWorktree(intent);
+    return this.finishWorktree(intent, false);
+  }
+  recordWorktree({ id, project, title, base, target, engine, created }) {
     this.db
       .prepare(
         'INSERT INTO worktree_creations(id,project,title,base,target,engine,created) VALUES(?,?,?,?,?,?,?)',
       )
-      .run(id, projectId, title, base, target, engine, created);
-    return this.finishWorktree(
-      { id, project: projectId, title, base, target, engine, created },
-      false,
-    );
+      .run(id, project, title, base, target, engine, created);
   }
   recoverWorktrees(project = null) {
     for (const intent of this.db
@@ -295,9 +307,17 @@ class Workspace {
   }
   finishWorktree(intent, recovering) {
     const { id, project, title, base, target, engine, created } = intent;
+    const fork = this.db
+      .prepare(
+        'SELECT code_tip,codex_profile FROM conversation_forks WHERE task=?',
+      )
+      .get(id);
+    const tip = fork?.code_tip ?? base;
     const root = this.project(project).folder,
       folder = worktreeFolder(this.data, id);
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))
+    if (
+      ![base, tip].every((hash) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash))
+    )
       throw Error('工作树起点提交无效。');
     fs.mkdirSync(path.dirname(folder), { recursive: true });
     if (path.relative(at(this.data), at(path.dirname(folder))) !== 'trees')
@@ -316,7 +336,7 @@ class Workspace {
         !registered ||
         registered.some((field) => /^(locked|prunable)( |$)/.test(field)) ||
         !registered.includes('branch refs/heads/tarscase/' + id) ||
-        !registered.includes('HEAD ' + base) ||
+        !registered.includes('HEAD ' + tip) ||
         path.relative(at(path.dirname(folder)), at(folder)) !== id ||
         fs.existsSync(
           git(
@@ -331,7 +351,7 @@ class Workspace {
         throw Error('工作树与创建记录不一致，请核对。');
       this.checkTree({ id, project, folder });
     } else {
-      git(root, 'worktree', 'add', '-b', 'tarscase/' + id, folder, base);
+      git(root, 'worktree', 'add', '-b', 'tarscase/' + id, folder, tip);
     }
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -340,6 +360,10 @@ class Workspace {
           "INSERT INTO tasks(id,project,title,folder,base,target,state,created,engine) VALUES (?,?,?,?,?,?,'open',?,?)",
         )
         .run(id, project, title, folder, base, target, created, engine);
+      if (fork)
+        this.db
+          .prepare('UPDATE tasks SET codex_profile=? WHERE id=?')
+          .run(fork.codex_profile, id);
       this.db.prepare('DELETE FROM worktree_creations WHERE id=?').run(id);
       this.db.exec('COMMIT');
     } catch (error) {
@@ -375,11 +399,18 @@ class Workspace {
     )
       throw new Error('任务工作树或分支已经变化，请检查工作树。');
   }
-  editable(id) {
+  integrating(id) {
+    return !!this.db
+      .prepare("SELECT 1 FROM git_intents WHERE task=? AND kind='integrate'")
+      .get(id);
+  }
+  editable(id, allowIntegration = false) {
     if (this.busyGit.has(id)) throw Error('任务正在处理 Git 操作。');
     const t = this.task(id);
     if (t.archived) throw new Error('请先从归档恢复任务。');
     if (!['open', 'review'].includes(t.state)) throw new Error('任务已结束。');
+    if (!allowIntegration && this.integrating(id))
+      throw Error('请先完成或中止任务整合。');
     if (t.project !== null) this.checkTree(t);
     return t;
   }
@@ -397,7 +428,10 @@ class Workspace {
       return {
         folder: task.folder,
         target: task.target,
-        editable: !task.archived && ['open', 'review'].includes(task.state),
+        editable:
+          !task.archived &&
+          ['open', 'review'].includes(task.state) &&
+          !this.integrating(task.id),
       };
     }
     if (scope?.type !== 'project') throw new Error('请选择 Git 项目或任务。');
@@ -585,6 +619,8 @@ class Workspace {
     return tip;
   }
   setArchived(id, archived) {
+    if (this.busyGit.has(id) || this.integrating(id))
+      throw Error('请先完成当前 Git 操作。');
     const task = this.task(id);
     const saved = this.db
       .prepare('SELECT tip FROM archived_trees WHERE task=?')
@@ -625,7 +661,6 @@ class Workspace {
     const save = this.db.prepare(
       "INSERT OR REPLACE INTO git_intents VALUES(?,'review',?)",
     );
-    save.run(id, JSON.stringify(intent));
     const tip = reviewIndex.snapshot(t, plan.mode, plan, (files) =>
       save.run(id, JSON.stringify({ ...intent, files })),
     );
@@ -659,7 +694,9 @@ class Workspace {
         const plan = JSON.parse(row.plan),
           task = this.task(row.task);
         this.checkTree(task);
-        if (row.kind === 'review') {
+        if (row.kind === 'integrate') {
+          integration.reconcile(this, task, plan);
+        } else if (row.kind === 'review') {
           const tip = git(task.folder, 'rev-parse', 'HEAD');
           const index = git(
             task.folder,
@@ -730,6 +767,60 @@ class Workspace {
       }
     }
   }
+  integrationStatus(id) {
+    return integration.status(this, this.editable(id, true));
+  }
+  preparePairedReview(id, reviewId) {
+    const task = this.editable(id);
+    const job = this.db.prepare("SELECT 1 FROM paired_tasks WHERE task=? AND review=? AND phase='preparing'").get(id,reviewId);
+    if (!job) throw Error('协作阶段已变化。');
+    let receipt = this.db.prepare('SELECT * FROM paired_reviews WHERE id=? AND task=?').get(reviewId,id);
+    if (!receipt) {
+      const { tip } = this.review(id);
+      receipt = {id:reviewId,task:id,tip,base:task.base};
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.prepare('INSERT INTO paired_reviews(id,task,base,tip) VALUES(?,?,?,?)').run(reviewId,id,task.base,tip);
+        this.recordWorktree({id:reviewId,project:task.project,title:'Claude 复核 · '+task.title,
+          base:tip,target:task.target,engine:'claude',created:Date.now()});
+        this.db.exec('COMMIT');
+      } catch (e) {
+        this.db.exec('ROLLBACK');
+        throw e;
+      }
+    }
+    const pending = this.db.prepare('SELECT * FROM worktree_creations WHERE id=?').get(reviewId);
+    if (pending) this.finishWorktree(pending,true);
+    this.checkPairedReview(id,reviewId);
+    return receipt;
+  }
+  checkPairedReview(id, reviewId) {
+    const receipt = this.db.prepare('SELECT base,tip FROM paired_reviews WHERE id=? AND task=?').get(reviewId,id);
+    const parent = this.task(id), child = this.task(reviewId);
+    this.checkTree(parent);
+    this.checkTree(child);
+    if (!receipt || parent.base !== receipt.base || parent.reviewed !== receipt.tip ||
+      git(parent.folder,'rev-parse','HEAD') !== receipt.tip || git(child.folder,'rev-parse','HEAD') !== receipt.tip ||
+      git(parent.folder,'status','--porcelain','--untracked-files=all') ||
+      git(child.folder,'status','--porcelain','--untracked-files=no'))
+      throw Error('实现或复核工作树已变化，请重新复核当前版本。');
+  }
+  previewFork(source, run) {
+    return conversationFork.preview(this, source, run);
+  }
+  forkConversation(source, run, id, expected) {
+    return conversationFork.create(this, source, run, id, expected);
+  }
+  integrate(id, action, expected, file, choice) {
+    return integration.apply(
+      this,
+      this.editable(id, true),
+      action,
+      expected,
+      file,
+      choice,
+    );
+  }
   savedReview(id) {
     const t = this.task(id);
     if (!t.reviewed) return null;
@@ -750,6 +841,12 @@ class Workspace {
   }
   merge(id) {
     const t = this.editable(id);
+    if (this.db.prepare('SELECT 1 FROM paired_reviews WHERE id=?').get(id))
+      throw Error('请从 Codex 实现任务合入已复核的版本。');
+    const pair = this.db.prepare('SELECT p.phase,r.tip,r.base FROM paired_tasks p LEFT JOIN paired_reviews r ON r.id=p.review WHERE p.task=?').get(id);
+    if (pair && pair.phase !== 'stopped' &&
+      (pair.phase !== 'approved' || pair.tip !== t.reviewed || pair.base !== t.base))
+      throw Error('该版本尚未通过 Claude 独立复核。');
     const project = this.project(t.project);
     const remaining = !!git(
       t.folder,
@@ -773,7 +870,9 @@ class Workspace {
     const current = git(project.folder, 'rev-parse', 'HEAD');
     if (current !== t.reviewed) {
       if (current !== t.base)
-        throw new Error('目标分支已前进，请在 Git 中手动整合并复核。');
+        throw new Error(
+          '目标分支已前进，请点击「更新任务分支」，完成后重新审阅。',
+        );
       this.db
         .prepare("INSERT OR REPLACE INTO git_intents VALUES(?,'merge',?)")
         .run(id, JSON.stringify({ tip: t.reviewed }));

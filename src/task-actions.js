@@ -1,3 +1,47 @@
+let forkDraft;
+function openFork(source, run) {
+  action(async () => {
+    const plan = await api.previewFork(source, run);
+    if (task?.id !== source) return;
+    forkDraft = { source, run, id: crypto.randomUUID(), plan };
+    $('forkHistory').textContent =
+      '保留截至 ' +
+      new Date(plan.started).toLocaleString('zh-CN') +
+      ' 这轮回复的对话。新会话使用原引擎，首次发送时带上已保存的提问和回复文本。';
+    $('forkCode').hidden = !plan.head;
+    if (plan.head)
+      $('forkCode').textContent =
+        '独立工作树从源任务当前已提交的 ' +
+        plan.head.slice(0, 8) +
+        ' 开始，合并目标为 ' +
+        plan.target +
+        '。' +
+        (plan.dirty ? '源工作树有未提交改动，这些改动会留在原处。' : '');
+    $('forkError').hidden = true;
+    $('createFork').disabled = false;
+    $('forkDialog').showModal();
+  });
+}
+$('closeFork').onclick = () => $('forkDialog').close();
+$('createFork').onclick = () =>
+  action(async () => {
+    const { source, run, id, plan } = forkDraft;
+    $('createFork').disabled = true;
+    try {
+      const child = await api.forkConversation(source, run, id, plan);
+      $('forkDialog').close();
+      archivedOnly = false;
+      await listTasks(child.id, child.project);
+      $('prompt').focus();
+    } catch (e) {
+      if (!$('forkDialog').open) throw e;
+      $('forkError').hidden = false;
+      $('forkError').textContent = errorText(e);
+    } finally {
+      $('createFork').disabled = false;
+    }
+  });
+
 const pendingView = (() => {
   let editing = null,
     previous = '';
@@ -101,17 +145,17 @@ const pendingView = (() => {
           return li;
         }),
       );
-      $('reviewStatus').textContent =
-        plan.files.length || plan.changed.length
-          ? '审阅版本相对任务起点涉及 ' +
-            plan.files.length +
-            ' 个文件，本次提交涉及 ' +
-            plan.changed.length +
-            ' 个文件。'
-          : plan.mode === 'staged'
-            ? '当前范围没有改动。可先在 Git 面板暂存文件，或切换到全部工作区改动。'
-            : '当前范围没有可审阅的改动。';
-      $('confirmReview').disabled = !plan.files.length && !plan.changed.length;
+      const hasChanges = plan.files.length > 0 || plan.changed.length > 0;
+      $('reviewStatus').textContent = hasChanges
+        ? '审阅版本相对任务起点涉及 ' +
+          plan.files.length +
+          ' 个文件，本次提交涉及 ' +
+          plan.changed.length +
+          ' 个文件。'
+        : plan.mode === 'staged'
+          ? '当前范围没有改动。可暂存文件，或选择全部工作区改动，核对任务是否与目标一致。'
+          : '工作树内容与任务起点一致。可以确认这个无文件差异的审阅版本。';
+      $('confirmReview').disabled = !hasChanges && plan.mode === 'staged';
     } catch (e) {
       if (seq === generation) $('reviewStatus').textContent = errorText(e);
     }

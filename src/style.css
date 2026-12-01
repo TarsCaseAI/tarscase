@@ -1665,8 +1665,38 @@ select option {
   border-radius: 12px;
   font-size: 12px;
 }
-#reviewDialog {
+#reviewDialog, #integrationDialog {
   width: min(580px, 90vw);
+}
+#integrationControls {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+#integrationConflicts {
+  padding: 0;
+  list-style: none;
+  max-height: 32vh;
+  overflow: auto;
+}
+#integrationConflicts li, #integrationControls .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+#integrationConflicts li { margin-block: 8px; }
+#integrationConflicts li button:first-child {
+  flex: 1 1 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#conflictDiff {
+  max-height: 24vh;
+  overflow: auto;
+  background: var(--panel);
+  padding: 8px;
 }
 #reviewFiles {
   max-height: 42vh;

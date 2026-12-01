@@ -162,6 +162,270 @@ test('staged review confirms the exact file list and merges without absorbing le
   assert.equal(git(task.folder, 'show', ':base.txt'), 'selected');
 });
 
+function commitFile(folder, file, contents) {
+  fs.writeFileSync(path.join(folder, file), contents);
+  git(folder, '--literal-pathspecs', 'add', '--', file);
+  git(folder, 'commit', '-m', file);
+  return git(folder, 'rev-parse', 'HEAD');
+}
+
+test('a conversation fork keeps exactly the selected history, starts an independent engine session and can fork again', async (t) => {
+  const { app, root } = fixture(t);
+  const chat = app.createChat('source');
+  const engine = path.join(root, 'fork-engine.cjs');
+  fs.writeFileSync(
+    engine,
+    `const fs = require('node:fs');
+     fs.writeFileSync('received.txt', fs.readFileSync(0));
+     fs.writeFileSync('args.json', JSON.stringify(process.argv.slice(2)));
+     console.log(JSON.stringify({type:'thread.started', thread_id:'ce277654-eaed-4305-a2fd-b9ac42e2efc2'}));
+     console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:'child reply'}}));`,
+  );
+  const runner = new Runner(app, () => ({
+    file: process.execPath,
+    prefix: [engine],
+  }));
+  const add = app.db.prepare(
+    "INSERT INTO runs(id,task,prompt,reply,started,state,thread) VALUES(?,?,?,?,1,'done','7236cbb0-fabc-44ee-9e71-f1cb3cf667d8')",
+  );
+  add.run('one', chat.id, 'first question', 'first answer');
+  add.run('two', chat.id, 'chosen question', 'chosen answer');
+  add.run('three', chat.id, 'later question', 'later answer');
+  app.db
+    .prepare("UPDATE runs SET model_options=? WHERE id='two'")
+    .run(JSON.stringify({ model: 'chosen-model' }));
+  app.db
+    .prepare("INSERT INTO run_changes VALUES('two','sample.txt','saved diff')")
+    .run();
+  app.db
+    .prepare(
+      "INSERT INTO run_changes VALUES('three','sample.txt','later diff')",
+    )
+    .run();
+  const forkId = require('node:crypto').randomUUID();
+  const plan = app.previewFork(chat.id, 'two');
+  const fork = () => app.forkConversation(chat.id, 'two', forkId, plan);
+  const child = fork();
+  assert.equal(fork().id, child.id);
+  assert.deepEqual(
+    runner.timeline(child.id).map((row) => row.id),
+    ['two', 'one'],
+  );
+  assert.equal(runner.output(child.id).modelOptions.model, 'chosen-model');
+  assert.equal(runner.turnPatch(child.id, 'two', 'sample.txt'), 'saved diff');
+  assert.throws(() => runner.turnPatch(child.id, 'three', 'sample.txt'));
+  assert.throws(() => app.previewFork(child.id, 'three'));
+  const first = runner.submit(child.id, 'alternative');
+  await waitForRun(runner, child.id);
+  const received = fs.readFileSync(
+    path.join(child.folder, 'received.txt'),
+    'utf8',
+  );
+  assert.match(received, /chosen answer/);
+  assert.match(received, /first question/);
+  assert.doesNotMatch(received, /later question/);
+  assert.doesNotMatch(
+    fs.readFileSync(path.join(child.folder, 'args.json'), 'utf8'),
+    /resume/,
+  );
+  runner.submit(child.id, 'again');
+  await waitForRun(runner, child.id);
+  assert.doesNotMatch(
+    fs.readFileSync(path.join(child.folder, 'received.txt'), 'utf8'),
+    /chosen answer/,
+  );
+  const nested = app.forkConversation(
+    child.id,
+    first,
+    require('node:crypto').randomUUID(),
+    app.previewFork(child.id, first),
+  );
+  assert.deepEqual(
+    runner.timeline(nested.id).map((row) => row.id),
+    [first, 'two', 'one'],
+  );
+  assert.deepEqual(
+    runner.timeline(chat.id).map((row) => row.id),
+    ['three', 'two', 'one'],
+  );
+});
+
+test('a project fork starts at the confirmed source commit with its own tree and the original merge target', (t) => {
+  const { app, project, repo, data } = fixture(t);
+  const task = app.createTask(project.id, 'original');
+  new Runner(app, () => ({}));
+  app.db
+    .prepare(
+      "INSERT INTO runs(id,task,prompt,state,started) VALUES('turn',?,'source','done',1)",
+    )
+    .run(task.id);
+  const before = app.previewFork(task.id, 'turn');
+  const pinned = commitFile(task.folder, 'existing.txt', 'branch history');
+  fs.writeFileSync(path.join(task.folder, 'local.txt'), 'private edit');
+  const id = require('node:crypto').randomUUID();
+  assert.throws(
+    () => app.forkConversation(task.id, 'turn', id, before),
+    /变化/,
+  );
+  const plan = app.previewFork(task.id, 'turn');
+  assert.equal(plan.dirty, true);
+  app.db.exec(
+    "CREATE TEMP TRIGGER lose_fork BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT,'lost fork receipt'); END",
+  );
+  assert.throws(
+    () => app.forkConversation(task.id, 'turn', id, plan),
+    /lost fork receipt/,
+  );
+  commitFile(task.folder, 'later.txt', 'later source commit');
+  const reopened = new Workspace(data);
+  try {
+    assert.equal(reopened.task(id).base, task.base);
+    assert.deepEqual(
+      new Runner(reopened, () => ({})).timeline(id).map((row) => row.id),
+      ['turn'],
+    );
+  } finally {
+    reopened.close();
+  }
+  const child = app.forkConversation(task.id, 'turn', id, plan);
+  assert.equal(child.target, task.target);
+  assert.equal(child.base, task.base);
+  assert.equal(git(child.folder, 'rev-parse', 'HEAD'), pinned);
+  assert.equal(fs.existsSync(path.join(child.folder, 'local.txt')), false);
+  commitFile(child.folder, 'alternative.txt', 'new path');
+  app.review(child.id);
+  app.merge(child.id);
+  assert.equal(fs.existsSync(path.join(repo, 'alternative.txt')), true);
+  assert.equal(fs.existsSync(path.join(task.folder, 'alternative.txt')), false);
+});
+
+test('updating a parallel task preserves its commits and reviews only its contribution against the new base', (t) => {
+  const { app, project, repo } = fixture(t);
+  const task = app.createTask(project.id, 'second task');
+  const tip = commitFile(task.folder, 'second.txt', 'second');
+  app.review(task.id);
+  const stale = app.integrationStatus(task.id);
+  const target = commitFile(repo, 'first.txt', 'first');
+  assert.throws(() => app.integrate(task.id, 'start', stale), /变化/);
+  const preview = app.integrationStatus(task.id);
+  fs.writeFileSync(path.join(task.folder, 'scratch.txt'), 'keep');
+  assert.throws(() => app.integrate(task.id, 'start', preview), /未提交/);
+  fs.unlinkSync(path.join(task.folder, 'scratch.txt'));
+  app.integrate(task.id, 'start', preview);
+  assert.equal(app.task(task.id).base, target);
+  assert.equal(app.task(task.id).reviewed, null);
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), target);
+  git(task.folder, 'merge-base', '--is-ancestor', tip, 'HEAD');
+  assert.throws(() => app.merge(task.id), /审阅/);
+  const plan = app.previewReview(task.id, 'staged');
+  assert.deepEqual(plan.files, ['second.txt']);
+  app.review(task.id, plan);
+  app.merge(task.id);
+  assert.equal(git(repo, 'show', 'HEAD:second.txt'), 'second');
+});
+
+test('task integration survives restart, aborts to the reviewed tip, and continues only after conflicts are resolved', (t) => {
+  const { app, project, repo, data } = fixture(t);
+  const task = app.createTask(project.id, 'conflict');
+  const tip = commitFile(task.folder, 'base.txt', 'task\n');
+  app.review(task.id);
+  const target = commitFile(repo, 'base.txt', 'target\n');
+  const start = () =>
+    app.integrate(task.id, 'start', app.integrationStatus(task.id));
+  const first = start();
+  assert.deepEqual(first.conflicts, ['base.txt']);
+  const reopened = new Workspace(data);
+  try {
+    const stopped = reopened.integrationStatus(task.id);
+    assert.equal(stopped.operation, first.operation);
+    assert.throws(() => reopened.previewReview(task.id, 'all'), /整合/);
+    assert.throws(
+      () => reopened.integrate(task.id, 'continue', stopped),
+      /冲突/,
+    );
+    reopened.integrate(task.id, 'abort', stopped);
+    assert.equal(reopened.task(task.id).reviewed, tip);
+    assert.equal(git(task.folder, 'show', 'HEAD:base.txt'), 'task');
+  } finally {
+    reopened.close();
+  }
+  const second = start();
+  assert.throws(() => app.integrate(task.id, 'abort', first), /变化/);
+  fs.writeFileSync(path.join(task.folder, 'base.txt'), 'combined\n');
+  const ready = app.integrate(task.id, 'resolve', second, 'base.txt', 'edited');
+  assert.deepEqual(ready.conflicts, []);
+  app.integrate(task.id, 'continue', ready);
+  assert.equal(app.task(task.id).base, target);
+  assert.equal(app.task(task.id).reviewed, null);
+  assert.equal(git(task.folder, 'show', 'HEAD:base.txt'), 'combined');
+});
+
+test('integration recovers a fast-forward after a lost database receipt and leaves foreign merges alone', (t) => {
+  const { app, project, repo, data } = fixture(t);
+  const task = app.createTask(project.id, 'fast-forward');
+  const target = commitFile(repo, 'first.txt', 'first');
+  app.db.exec(
+    "CREATE TEMP TRIGGER lost_base BEFORE UPDATE OF base ON tasks BEGIN SELECT RAISE(ABORT,'lost base'); END",
+  );
+  assert.throws(
+    () => app.integrate(task.id, 'start', app.integrationStatus(task.id)),
+    /lost base/,
+  );
+  assert.equal(git(task.folder, 'rev-parse', 'HEAD'), target);
+  const reopened = new Workspace(data);
+  try {
+    assert.equal(reopened.task(task.id).base, target);
+    assert.equal(reopened.integrating(task.id), false);
+    commitFile(task.folder, 'base.txt', 'task');
+    commitFile(repo, 'base.txt', 'project');
+    assert.throws(() => git(task.folder, 'merge', 'main'));
+    assert.throws(() => reopened.integrationStatus(task.id), /其他合并/);
+    assert.equal(
+      git(task.folder, 'rev-parse', 'MERGE_HEAD'),
+      git(repo, 'rev-parse', 'HEAD'),
+    );
+  } finally {
+    reopened.close();
+  }
+});
+
+test('integration can accept a deletion and keep a task file while the target moves again', (t) => {
+  const { app, project, repo } = fixture(t);
+  commitFile(repo, '[second].txt', 'base');
+  const task = app.createTask(project.id, 'delete/modify');
+  commitFile(task.folder, 'base.txt', 'task');
+  commitFile(task.folder, '[second].txt', 'keep task');
+  git(repo, 'rm', '--', 'base.txt', ':(literal)[second].txt');
+  git(repo, 'commit', '-m', 'delete both');
+  const pinned = git(repo, 'rev-parse', 'HEAD');
+  const conflict = app.integrate(
+    task.id,
+    'start',
+    app.integrationStatus(task.id),
+  );
+  assert.deepEqual(conflict.conflicts.toSorted(), ['[second].txt', 'base.txt']);
+  const advanced = commitFile(repo, 'later.txt', 'later');
+  const partial = app.integrate(
+    task.id,
+    'resolve',
+    conflict,
+    '[second].txt',
+    'task',
+  );
+  const ready = app.integrate(
+    task.id,
+    'resolve',
+    partial,
+    'base.txt',
+    'target',
+  );
+  const finished = app.integrate(task.id, 'continue', ready);
+  assert.equal(finished.base, pinned);
+  assert.equal(finished.target, advanced);
+  assert.equal(fs.existsSync(path.join(task.folder, 'base.txt')), false);
+  assert.equal(git(task.folder, 'show', 'HEAD:[second].txt'), 'keep task');
+});
+
 test('review and merge reconcile their committed refs after a lost SQLite write, and only a clean archive can be released', (t) => {
   const { app, data, project, repo } = fixture(t);
   const task = app.createTask(project.id, 'recover published refs');
@@ -887,4 +1151,16 @@ test('pre-conversation runs keep their history and plain text logs', (t) => {
     .prepare('UPDATE runs SET reply=? WHERE id=?')
     .run('旧版保存的回复', 'old');
   assert.equal(runner.output(task.id, 'old').run.reply, '旧版保存的回复');
+});
+
+test('task branch names must be valid refs before they reach git', (t) => {
+  const { app, project } = fixture(t);
+  for (const branch of ['--force', 'a..b', 'a b', 'feat/*', 'x~1', 'x^', '-', 'a/'])
+    assert.throws(
+      () => app.createTask(project.id, 'invalid ' + branch, branch),
+      /分支名称无效/,
+      branch,
+    );
+  const task = app.createTask(project.id, 'valid ref', 'main');
+  assert.equal(task.target, 'main');
 });

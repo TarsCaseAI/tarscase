@@ -70,11 +70,12 @@ class AccountSpaces {
       // Only the profile's single task host opens account runners.
       runner.recoverInterrupted();
       this.open.set(key, { store, runner });
+      runner.pair.recover();
     }
     return this.open.get(key);
   }
   running() {
-    return [...this.open.values()].some((s) => s.runner.sessions.size);
+    return [...this.open.values()].some((s) => s.runner.sessions.size || s.runner.pair.busy.size);
   }
   pauseQueues() {
     for (const { runner } of this.open.values()) runner.pauseQueues();
@@ -685,15 +686,26 @@ class MachineClient {
       allow,
     });
   }
-  turns(id, task, before = Number.MAX_SAFE_INTEGER) {
-    return this.read(
+  async turns(id, task, before = Number.MAX_SAFE_INTEGER) {
+    const base =
       '/v1/machines/' +
-        encodeURIComponent(id) +
-        '/tasks/' +
-        encodeURIComponent(task) +
-        '/turns?before=' +
-        encodeURIComponent(before),
-    );
+      encodeURIComponent(id) +
+      '/tasks/' +
+      encodeURIComponent(task) +
+      '/turns?before=' +
+      encodeURIComponent(before);
+    if (this.capabilities.includes('history-paging')) {
+      const page = await this.read(base + '&limit=20');
+      if (!page || typeof page !== 'object' || !Array.isArray(page.items))
+        throw Error('设备目录返回了无效的历史分页。');
+      return page;
+    }
+    const items = await this.read(base);
+    return {
+      items,
+      hasMore: items.length === 10,
+      nextCursor: items.length ? items.at(-1).seq : null,
+    };
   }
   stop() {
     clearInterval(this.timer);

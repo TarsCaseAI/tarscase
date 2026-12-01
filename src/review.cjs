@@ -89,9 +89,10 @@ function snapshot(task, mode, expected, prepared) {
     ])
       .split('\0')
       .filter(Boolean);
-    const plan = { mode, head, tree, staged, files, changed };
+    const plan = { mode, base: task.base, head, tree, staged, files, changed };
     if (!expected) return plan;
     if (
+      expected.base !== task.base ||
       expected.head !== head ||
       expected.tree !== tree ||
       expected.staged !== staged ||
@@ -112,7 +113,7 @@ function snapshot(task, mode, expected, prepared) {
       lock = undefined;
       fs.renameSync(lockPath, actual);
       ownsLock = false;
-    }
+    } else prepared?.();
     const tip = git(['rev-parse', 'HEAD']).trim();
     if (git(['rev-parse', tip + '^{tree}']).trim() !== tree)
       throw Error('Git 钩子更改了提交内容，请重新预览审阅清单。');

@@ -266,13 +266,24 @@
           </section>
         </section>
         <pre id="output" tabindex="0" hidden></pre>
-        <div class="task-actions">
+        <section id="pairPanel" aria-label="独立复核" hidden>
+          <h3>Codex 实现 · Claude 复核</h3>
+          <p id="pairStatus" role="status"></p>
+          <ol id="pairRounds"></ol>
+          <button id="pairPeer" type="button" hidden>返回实现任务</button>
+          <button id="pairRetry" type="button" hidden>重新复核</button>
+          <button id="pairStop" type="button" class="text-button" hidden>结束协作</button>
+        </section>
+        <div id="taskActions" class="task-actions">
           <button id="review">生成审阅版本</button>
           <button id="merge" disabled>合并审阅版本</button>
+          <button id="updateTask">更新任务分支</button>
           <button id="discard" class="text-button">放弃任务</button>
         </div>
       </section>
       <div class="composer-dock">
+        <label id="pairChoice" hidden><input id="pairEnabled" type="checkbox" />
+          由 Codex 实现，交给 Claude 独立复核</label>
         <section id="approvalBox" aria-label="待批准的操作" hidden>
           <strong id="approvalTitle"></strong>
           <pre id="approvalDetail" tabindex="0"></pre>
@@ -739,6 +750,36 @@
         </div>
       </form>
     </dialog>
+    <dialog id="forkDialog" aria-labelledby="forkTitle">
+      <div class="account-heading">
+        <h3 id="forkTitle">从这轮分叉</h3>
+        <button id="closeFork">关闭</button>
+      </div>
+      <p id="forkHistory"></p>
+      <p id="forkCode" hidden></p>
+      <p id="forkError" role="alert" hidden></p>
+      <div class="actions">
+        <button id="createFork" class="primary">创建分叉</button>
+      </div>
+    </dialog>
+    <dialog id="integrationDialog" aria-labelledby="integrationTitle">
+      <div class="account-heading">
+        <h3 id="integrationTitle">更新任务分支</h3>
+        <button id="closeIntegration">关闭</button>
+      </div>
+      <p id="integrationStatus" role="status"></p>
+      <p id="integrationError" role="alert" hidden></p>
+      <fieldset id="integrationControls">
+        <ul id="integrationConflicts" aria-label="冲突文件"></ul>
+        <pre id="conflictDiff" tabindex="0" hidden></pre>
+        <div class="actions">
+          <button id="refreshIntegration">刷新</button>
+          <button id="integrationFolder" hidden>打开工作树</button>
+          <button id="abortIntegration" hidden>中止整合</button>
+          <button id="applyIntegration" class="primary" hidden></button>
+        </div>
+      </fieldset>
+    </dialog>
     <dialog id="reviewDialog" aria-labelledby="reviewTitle">
       <div class="account-heading">
         <h3 id="reviewTitle">确认审阅文件</h3>
@@ -766,6 +807,8 @@
     <script src="markdown.js"></script>
     <script src="timeline.js"></script>
     <script src="task-actions.js"></script>
+    <script src="task-integration.js"></script>
+    <script src="paired-review.js"></script>
     <script src="git-ui.js"></script>
     <script src="machines-ui.js"></script>
     <script src="remote-activity.js"></script>
