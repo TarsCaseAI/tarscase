@@ -173,7 +173,9 @@ const timelineView = (() => {
     row.changes.open = true;
     const totals = { added: 0, removed: 0 };
     if (turn.changeNote) row.changes.append(node('p', turn.changeNote));
-    for (const file of files) {
+    const previewCount = 4;
+    const extraFiles = node('div');
+    for (const [index, file] of files.entries()) {
       const entry = node('details', '', 'turn-file');
       const fileRow = node('summary');
       fileRow.title = file.path;
@@ -217,9 +219,25 @@ const timelineView = (() => {
           preview.textContent = errorText(error);
         }
       };
-      row.changes.append(entry);
+      const parent = index < previewCount ? row.changes : extraFiles;
+      parent.append(entry);
     }
     if (files.length && !summary.hidden) showLineCounts(summary, totals);
+    if (files.length > previewCount) {
+      extraFiles.hidden = true;
+      extraFiles.id = 'turn-extra-files-' + turn.seq;
+      const showMore = '再显示 ' + (files.length - previewCount) + ' 个';
+      const button = node('button', showMore, 'turn-file-toggle');
+      button.type = 'button';
+      button.setAttribute('aria-controls', extraFiles.id);
+      button.setAttribute('aria-expanded', 'false');
+      button.onclick = () => {
+        extraFiles.hidden = !extraFiles.hidden;
+        button.setAttribute('aria-expanded', String(!extraFiles.hidden));
+        button.textContent = extraFiles.hidden ? showMore : '收起';
+      };
+      row.changes.append(extraFiles, button);
+    }
   }
   function showLineCounts(parent, { added, removed }) {
     if (!Number.isFinite(added) || !Number.isFinite(removed) || !(added || removed)) return;

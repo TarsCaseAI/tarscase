@@ -1696,6 +1696,28 @@ select option {
   border-top: 1px solid var(--edge);
 }
 .turn-changes > summary[hidden] + .turn-file { border-top: 0; }
+#workspaceMain .turn-file-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border-top: 1px solid var(--edge);
+  border-radius: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.turn-file-toggle::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+}
+.turn-file-toggle[aria-expanded='true']::before { transform: rotate(225deg); }
+.turn-file-toggle:focus-visible { outline-offset: -2px; }
 .turn-fork { opacity: 0; color: var(--muted); }
 .conversation-turn:is(:hover, :focus-within) .turn-fork { opacity: 1; }
 .turn-fork svg {
