@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { Workspace } = require('../src/workspace.cjs');
-const { AccountSpaces, MachineClient } = require('../src/machines.cjs');
+const { AccountSpaces, MachineClient, deviceSettings } = require('../src/machines.cjs');
 const {
   createDirectory,
   providerVerifier,
@@ -14,6 +14,25 @@ const {
 function setup() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tarscase-machines-'));
 }
+test('device sync defaults to the deployment directory and keeps existing account overrides', () => {
+  const directory = 'https://directory.example', custom = 'https://private.example';
+  const settings = new Map();
+  const store = { getSetting: key => settings.get(key) };
+  assert.equal(deviceSettings(store, directory).url, directory);
+  assert.equal(deviceSettings(store, '').url, '');
+  settings.set('machine.url', '');
+  assert.equal(deviceSettings(store, directory).url, directory);
+  settings.set('machine.url', directory);
+  assert.equal(deviceSettings(store, directory + '/').customUrl, '');
+  settings.set('machine.url', custom);
+  assert.equal(deviceSettings(store, directory).customUrl, custom);
+  settings.set('machine.url', '');
+  settings.set('machine.customUrl', custom);
+  assert.equal(deviceSettings(store, directory).url, custom);
+  settings.set('machine.customUrl', '');
+  settings.set('machine.url', 'https://former-default.example');
+  assert.equal(deviceSettings(store, directory).url, directory);
+});
 test('pending deliveries retain the composer project after upgrading and clearing the message body', async (t) => {
   const { DatabaseSync } = require('node:sqlite');
   const { RemoteOutbox } = require('../src/remote-outbox.cjs');

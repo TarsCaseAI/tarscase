@@ -294,11 +294,7 @@ const deviceSettings = (() => {
     return null;
   }
   function directoryActions() {
-    const changed = $('deviceUrl').value.trim() !== savedAddress;
-    $('disconnectDevice').hidden = !state.configured;
-    $('saveDevice').hidden = state.configured && !changed && !state.error;
-    $('saveDevice').textContent = !state.configured ? '连接设备目录' : changed ? '连接新地址' : '重试连接';
-    $('syncDisclosure').hidden = $('saveDevice').hidden;
+    $('saveDevice').hidden = $('deviceUrl').value.trim() === savedAddress;
   }
   $('deviceUrl').oninput = () => {
     $('deviceStatus').textContent = '';
@@ -393,7 +389,8 @@ const deviceSettings = (() => {
     $('machineSettings').showModal();
     render({ ...state, configured: !!info.url });
     await machineBrowser.refresh(true);
-    if (state.error) $('deviceStatus').textContent = state.error;
+    $('deviceStatus').textContent = state.error ||
+      (state.configured ? '' : '尚未配置设备目录，可在连接详情中填写地址。');
   }
   async function connectionReport() {
     const report = await api.capabilityReport();
@@ -461,21 +458,19 @@ const deviceSettings = (() => {
       null, ['管理机器', 'device', open],
     ]);
   };
-  async function saveConnection(enabled) {
-    if ($('saveDevice').disabled || (enabled && $('saveDevice').hidden)) return;
-    $('saveDevice').disabled = $('disconnectDevice').disabled = $('deviceUrl').disabled = true;
-    $('deviceStatus').textContent = enabled ? '正在连接…' : '正在断开连接…';
+  async function saveConnection() {
+    if ($('saveDevice').disabled || $('saveDevice').hidden) return;
+    $('saveDevice').disabled = $('deviceUrl').disabled = true;
+    $('deviceStatus').textContent = '正在连接…';
     try {
-      const settings = await api.saveDevice({ url: $('deviceUrl').value, enabled });
+      const settings = await api.saveDevice({ url: $('deviceUrl').value });
       savedAddress = settings.customUrl;
       $('deviceUrl').value = savedAddress;
       machineBrowser.reset();
       await listTasks(task?.id || null);
       await machineBrowser.refresh(true);
       if ($('connectionDetails').open) connectionReport().catch(showError);
-      $('deviceStatus').textContent = settings.url
-        ? '已连接设备目录。'
-        : '已切换为仅本机使用。';
+      $('deviceStatus').textContent = state.error || '已连接设备目录。';
     } catch (e) {
       machineBrowser.reset();
       await machineBrowser.refresh();
@@ -488,14 +483,13 @@ const deviceSettings = (() => {
         }
       }
     } finally {
-      $('saveDevice').disabled = $('disconnectDevice').disabled = $('deviceUrl').disabled = false;
+      $('saveDevice').disabled = $('deviceUrl').disabled = false;
     }
   }
   $('machineForm').onsubmit = event => {
     event.preventDefault();
-    saveConnection(true);
+    saveConnection();
   };
-  $('disconnectDevice').onclick = () => saveConnection(false);
   function openRemote(device, group) {
     $('machineSettings').close();
     $('accountDialog').close();

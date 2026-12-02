@@ -340,6 +340,7 @@ test('restore an independent workspace with refs, staged and unstaged files, pri
     .run(run, 'private-path', 'private patch');
   store.setSetting('workspace.owner', 'github:123');
   store.setSetting('machine.url', 'https://directory.example.invalid');
+  store.setSetting('machine.customUrl', 'https://directory.example.invalid');
   store.setSetting('machine.accept', 'yes');
   store.setSetting('machine.key', 'opaque-device-key');
   const snap = backup(data, path.join(root, 'backup'));
@@ -348,6 +349,7 @@ test('restore an independent workspace with refs, staged and unstaged files, pri
   try {
     assert.equal(other.getSetting('workspace.legacyOwner'), 'github:123');
     assert.equal(other.getSetting('machine.url'), '');
+    assert.equal(require('../src/machines.cjs').deviceSettings(other, 'https://default.example').url, '');
     assert.equal(other.getSetting('machine.key'), undefined);
     assert.equal(other.getSetting('machine.accept'), 'no');
     assert.equal(store.getSetting('machine.key'), 'opaque-device-key');

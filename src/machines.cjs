@@ -1,10 +1,12 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const { createHash, randomUUID } = require('node:crypto');
 const { Workspace } = require('./workspace.cjs');
 const { Runner } = require('./runner.cjs');
 const { generalProject, validRemoteJob } = require('./remote-outbox.cjs');
 const hash = (value) => createHash('sha256').update(value).digest('hex');
+const defaultSyncUrl = process.env.TARSCASE_SYNC_URL || require('../package.json').tarscaseSyncUrl || '';
 function accountKey(account) {
   if (
     !['github', 'google'].includes(account?.provider) ||
@@ -105,6 +107,17 @@ function endpoint(address) {
   )
     throw Error('同步服务需要 HTTPS，本机调试可用回环地址。');
   return url.href.replace(/\/$/, '');
+}
+function deviceSettings(store, defaultUrl = defaultSyncUrl) {
+  const legacyUrl = store.getSetting('machine.url') || '';
+  const customUrl = store.getSetting('machine.customUrl') ??
+    (legacyUrl === defaultUrl.replace(/\/$/, '') ? '' : legacyUrl);
+  return {
+    url: store.getSetting('machine.restoreOffline') === 'yes' ? '' : customUrl || defaultUrl,
+    customUrl,
+    defaultUrl,
+    name: store.getSetting('machine.name') || os.hostname(),
+  };
 }
 class MachineClient {
   constructor({ url, key, name, store, proof, runner, engines = () => [] }) {
@@ -803,4 +816,4 @@ async function newChatTarget({ store, runner }, client) {
     return null;
   }
 }
-module.exports = { AccountSpaces, MachineClient, accountKey, endpoint, newChatTarget };
+module.exports = { AccountSpaces, MachineClient, accountKey, deviceSettings, endpoint, newChatTarget };

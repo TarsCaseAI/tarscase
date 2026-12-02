@@ -9,6 +9,7 @@ const {
   AccountSpaces,
   MachineClient,
   accountKey,
+  deviceSettings,
   endpoint,
   newChatTarget,
 } = require('./machines.cjs');
@@ -18,7 +19,6 @@ const codexLogin = new CodexLogin();
 const { modelCatalog } = require('./acp-client.cjs');
 const { codexUsage } = require('./model-catalog.cjs');
 const { randomBytes, createHash } = require('node:crypto');
-const os = require('node:os');
 
 const profile = app.getPath('userData');
 const handlers = new Map();
@@ -31,17 +31,6 @@ let accounts,
   machines,
   machineSession,
   syncError = '';
-const defaultSyncUrl =
-  process.env.TARSCASE_SYNC_URL || require('../package.json').tarscaseSyncUrl;
-function deviceSettings(store) {
-  const url = store.getSetting('machine.url') || '';
-  return {
-    url,
-    defaultUrl: defaultSyncUrl || '',
-    customUrl: store.getSetting('machine.customUrl') ?? (url !== defaultSyncUrl ? url : ''),
-    name: store.getSetting('machine.name') || os.hostname(),
-  };
-}
 function updateMachines(force = false) {
   const state = accounts.status();
   const serial = state.workspaceOpen
@@ -63,7 +52,7 @@ function updateMachines(force = false) {
     const keyName = 'machine.key.' + createHash('sha256').update(owner + '|' + address).digest('hex');
     let key = accounts.read(keyName);
     if (!key) {
-      const legacy = defaultSyncUrl && address === endpoint(defaultSyncUrl) && accounts.read('machine.key');
+      const legacy = settings.defaultUrl && address === endpoint(settings.defaultUrl) && accounts.read('machine.key');
       key = legacy || randomBytes(32).toString('hex');
       hostStore.setSetting(keyName, accounts.seal(key));
     }
@@ -407,15 +396,12 @@ else {
       }
     });
     bind('saveDevice', async ({ store }, input) => {
-      // Older desktops supplied only url. An empty value explicitly disconnected.
       const previous = deviceSettings(store);
+      if (input.enabled === false) return previous;
       const address = input.url.trim();
-      const enabled = input.enabled ?? !!address;
-      if (typeof enabled !== 'boolean') throw Error('无效的同步设置。');
-      let customUrl = previous.customUrl;
-      if (enabled) customUrl = address ? endpoint(address) : '';
-      const url = enabled ? customUrl || (defaultSyncUrl && endpoint(defaultSyncUrl)) : '';
-      if (enabled && !url) throw Error('请填写设备目录地址。');
+      const customUrl = address ? endpoint(address) : '';
+      const url = customUrl || (previous.defaultUrl && endpoint(previous.defaultUrl));
+      if (!url) throw Error('请填写设备目录地址。');
       const name = input.name === undefined ? previous.name : input.name.trim();
       if (!name || name.length > 100)
         throw Error('请填写有效的设备名称。');
@@ -423,6 +409,7 @@ else {
       try {
         store.setSetting('machine.url', url);
         store.setSetting('machine.customUrl', customUrl);
+        store.db.prepare("DELETE FROM settings WHERE name='machine.restoreOffline'").run();
         if (previous.name !== name) store.setSetting('machine.pendingName', name);
         store.setSetting('machine.name', name);
         store.db.exec('COMMIT');

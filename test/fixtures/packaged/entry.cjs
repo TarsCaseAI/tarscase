@@ -170,6 +170,9 @@ app.on('browser-window-created', (_, win) =>
       else
         assert.ok(await js("!$('workspaceMain').hidden && $('loginScreen').hidden"), 'a saved sign-in opens the workbench automatically');
       await wait('workspace', () => js("!busy && !$('workspaceMain').hidden"));
+      if (role === 'A')
+        await wait('automatically registered before opening settings', () =>
+          js("api.machineDirectory().then(s => s.devices.some(d => d.id === s.localId && d.online))"));
       if (!legacyPeer) {
         assert.equal(await js("$('engineSettings').open"), false);
         if (!fs.existsSync(file('closed'))) {
@@ -210,8 +213,8 @@ app.on('browser-window-created', (_, win) =>
         await wait('scheduled reset details', () => js("$('resetForecast').open && $('forecastDetails').innerText.includes('QA scheduled reset')"));
         assert.match(await js("$('forecastDetails').innerText"), /已安排重置/);
         await js("$('forecastDetails').querySelector('button').click()");
-        await wait('forecast source', () => fs.existsSync(file('forecast-link')));
-        assert.equal(fs.readFileSync(file('forecast-link'), 'utf8'), 'https://example.org/reset');
+        await wait('forecast source', () => fs.existsSync(file('forecast-link')) &&
+          fs.readFileSync(file('forecast-link'), 'utf8') === 'https://example.org/reset');
         await js("$('closeForecast').click(); $('runEngine').value='claude'; $('runEngine').dispatchEvent(new Event('change'))");
         assert.equal(await js("$('codexUsageButton').hidden"), true);
         await js("$('runEngine').value=" + JSON.stringify(originalEngine) + "; $('runEngine').dispatchEvent(new Event('change'))");
@@ -519,32 +522,28 @@ app.on('browser-window-created', (_, win) =>
         app.quit();
         return;
       }
+      async function saveAddress(address) {
+        await js("$('deviceUrl').value=" + JSON.stringify(address) +
+          "; $('deviceUrl').dispatchEvent(new Event('input')); $('saveDevice').click()");
+      }
       if (legacyPeer && await js("!!$('deviceName')")) {
         await js("if ($('acceptJobs')) $('acceptJobs').checked = true; if ($('enableDeviceSync')) $('enableDeviceSync').click()");
-        await js("$('deviceName').value=" + JSON.stringify(role) + "; $('deviceUrl').value=" + JSON.stringify(process.env.QA_URL));
+        await js("$('deviceName').value=" + JSON.stringify(role));
+        await saveAddress(process.env.QA_URL);
       } else {
-        assert.equal(await js("api.machineDirectory().then(s=>s.configured)"), false);
-        assert.equal(await js("$('saveDevice').textContent"), '连接设备目录');
         await js("$('renameLocalDevice').click(); $('newTitle').value=" + JSON.stringify(role) + "; $('renameForm').requestSubmit()");
-        await wait('rename while disconnected', () => js("!$('renameDialog').open && $('settingsMachineName').textContent===" + JSON.stringify(role)));
-        assert.equal(await js("api.machineDirectory().then(s=>s.configured)"), false);
-        if (role === 'A') {
+        await wait('renamed machine', () => js("!$('renameDialog').open && $('settingsMachineName').textContent===" + JSON.stringify(role)));
+        if (!legacyPeer) {
+          assert.ok(await js("!$('enableDeviceSync') && !$('disconnectDevice') && !$('deviceUrl').checkVisibility() && !$('connectionDetails').open"));
           assert.equal(await js("$('deviceUrl').value"), '');
-          assert.equal(await js("$('deviceUrl').placeholder"), process.env.QA_URL);
-        } else {
-          if (!await js("api.deviceSettings().then(s=>s.defaultUrl)"))
-            assert.equal(await js("$('deviceUrl').validity.valueMissing"), true);
-          await js("$('deviceUrl').value=" + JSON.stringify(process.env.QA_URL + '/unavailable') + "; $('saveDevice').click()");
-          await wait('failed connection can be retried or disconnected', () => js("!$('saveDevice').disabled && $('saveDevice').textContent==='重试连接' && !$('disconnectDevice').hidden && !!$('deviceStatus').textContent"));
-          await js("$('deviceUrl').value=" + JSON.stringify(process.env.QA_URL) + "; $('deviceUrl').dispatchEvent(new Event('input'))");
-          assert.equal(await js("$('saveDevice').textContent"), '连接新地址');
+        }
+        if (role === 'B') {
+          await js("if ($('connectionDetails')) $('connectionDetails').open=true");
+          await saveAddress(process.env.QA_URL);
         }
       }
-      await js("$('saveDevice').click()");
-      await wait('saved', () =>
-        js("$('deviceStatus').textContent.includes('已连接设备目录')"),
-      );
       if (role === 'B') {
+        await wait('connected to custom directory', () => js("$('deviceStatus').textContent.includes('已连接设备目录')"));
         await wait('resume notification', () =>
           fs.existsSync(file('wake-verified')),
         );
@@ -552,12 +551,11 @@ app.on('browser-window-created', (_, win) =>
         if (!process.env.TARSCASE_PEER_ASAR) {
           await wait('offline requested', () => fs.existsSync(file('request-offline')));
           const originalDevice = await js('api.machineDirectory().then(s => s.localId)');
-          await js("$('disconnectDevice').click()");
-          await wait('disconnected', () => js("$('deviceStatus').textContent.includes('仅本机')"));
+          await saveAddress('');
+          await wait('unavailable default directory', () =>
+            js("!$('saveDevice').disabled && api.machineDirectory().then(s => !!s.error)"));
           await wait('online requested', () => fs.existsSync(file('request-online')));
-          assert.equal(await js("$('deviceUrl').value"), process.env.QA_URL);
-          await js("$('deviceUrl').value=" +
-            JSON.stringify(process.env.QA_URL + '/') + "; $('saveDevice').click()");
+          await saveAddress(process.env.QA_URL + '/');
           await wait('reconnected', () => js("$('deviceStatus').textContent.includes('已连接')"));
           assert.equal(await js('api.deviceSettings().then(s => s.customUrl)'), process.env.QA_URL);
           assert.equal(await js('api.machineDirectory().then(s => s.localId)'), originalDevice);

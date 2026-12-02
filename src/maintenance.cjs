@@ -295,6 +295,8 @@ function restore(source, target) {
     if (owner && /^(github|google):[A-Za-z0-9_-]+$/.test(owner))
       setting.run('workspace.legacyOwner', owner);
     setting.run('machine.url', '');
+    setting.run('machine.customUrl', '');
+    setting.run('machine.restoreOffline', 'yes');
     setting.run('machine.accept', 'no');
     setting.run('machine.live', 'no');
     db.exec(

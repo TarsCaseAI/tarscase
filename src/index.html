@@ -628,27 +628,23 @@
       aria-labelledby="machineSettingsTitle"
       class="settings-dialog"
     >
-      <form id="machineForm">
-        <div class="account-heading">
-          <h3 id="machineSettingsTitle">我的机器</h3>
-          <button type="button" data-close>关闭</button>
-        </div>
-        <div class="account-heading">
-          <span>本机名称 <strong id="settingsMachineName"></strong></span>
-          <button id="renameLocalDevice" type="button" class="link">重命名</button>
-        </div>
-        <label>设备目录地址<input id="deviceUrl" type="url" /></label>
-        <p id="syncDisclosure">目录会保存同步的对话，并按需转发 Git 差异。同账号设备可查看项目和对话、发起任务和处理批准。</p>
-        <div class="actions">
-          <button id="disconnectDevice" type="button" hidden>断开连接</button>
-          <button id="saveDevice" class="primary" type="submit" aria-describedby="syncDisclosure">连接设备目录</button>
-        </div>
-        <p id="deviceStatus" role="status"></p>
-      </form>
+      <div class="account-heading">
+        <h3 id="machineSettingsTitle">我的机器</h3>
+        <button type="button" data-close>关闭</button>
+      </div>
+      <div class="account-heading">
+        <span>本机名称 <strong id="settingsMachineName"></strong></span>
+        <button id="renameLocalDevice" type="button" class="link">重命名</button>
+      </div>
+      <p id="deviceStatus" role="status"></p>
       <ul id="deviceList" aria-label="我的设备"></ul>
       <div id="remoteOutbox" aria-label="最近的远程请求"></div>
       <details id="connectionDetails">
         <summary>连接与存储详情</summary>
+        <form id="machineForm">
+          <label>自建设备目录地址<input id="deviceUrl" type="url" /></label>
+          <button id="saveDevice" type="submit" hidden>保存地址</button>
+        </form>
         <p id="capabilityReport"></p>
         <button id="storageUsage" type="button">查看本机存储占用</button>
         <output id="storageSizes" aria-live="polite"></output>

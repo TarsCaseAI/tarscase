@@ -6,9 +6,9 @@
 2. 根据启用的登录方式设置服务进程的环境变量。GitHub 需要桌面应用对应的 `GITHUB_CLIENT_ID` 和 `GITHUB_CLIENT_SECRET`。Google 需要桌面 OAuth 客户端的 `GOOGLE_CLIENT_ID`。GitHub secret 仅配置在服务端。服务端向 GitHub 验证令牌归属，或通过 Google 官方库验证 ID token 的签名、受众和有效期。[GitHub 令牌核验](https://docs.github.com/en/rest/apps/oauth-applications#check-a-token) · [Google 身份核验](https://developers.google.com/identity/sign-in/web/backend-auth)
 3. 运行 `npm start`。默认监听 `127.0.0.1:8787`。可用 `PORT` 和 `TARSCASE_BIND` 更改监听地址。`TARSCASE_DIRECTORY_DB` 指定持久化 SQLite 文件，默认是当前目录的 `machine-directory.sqlite`。单个服务进程管理一个数据库。
 4. 通过自己的 HTTPS 反向代理将此服务提供给两台电脑。客户端仅对回环地址允许 HTTP。配置目录服务意味着信任该地址的运营方核验账号并保存同步的对话内容。
-5. 两台电脑分别登录同一个 GitHub 账号，打开「设置 → 我的机器」，在「设备目录地址」填写同一个自建服务的 HTTPS 地址，再点击「连接设备目录」。使用安装包提供的默认目录时可留空直接连接。
+5. 两台电脑分别登录同一个 GitHub 账号。安装包带有默认目录时会自动连接。使用自建服务时，在两端的「设置 → 我的机器 → 连接与存储详情」填写同一个自建服务的 HTTPS 地址并保存，以后登录会自动连接该地址。
 
-发行方可在组织仓库的 Actions 变量 `TARSCASE_SYNC_URL` 中设置正式设备目录的 HTTPS 地址。构建流程会访问该地址的 `GET /v1/info`，核对服务名称和协议版本后，将地址写入安装包的 `tarscaseSyncUrl` 元数据。新账号首次开启同步才会连接。未配置此变量的构建支持自建目录。本地调试可在启动桌面应用时用同名环境变量指定默认地址。
+发行方可在组织仓库的 Actions 变量 `TARSCASE_SYNC_URL` 中设置正式设备目录的 HTTPS 地址。构建流程会访问该地址的 `GET /v1/info`，核对服务名称和协议版本后，将地址写入安装包的 `tarscaseSyncUrl` 元数据。新账号登录后即连接默认目录。未配置此变量的构建支持自建目录。本地调试可在启动桌面应用时用同名环境变量指定默认地址。
 
 当前桌面登录页提供 GitHub 登录。旧版保存的有效 Google 会话带有 ID token 时，仍可同步原账号的设备目录。
 
