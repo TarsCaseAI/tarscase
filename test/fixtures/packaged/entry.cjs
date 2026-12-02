@@ -504,6 +504,12 @@ app.on('browser-window-created', (_, win) =>
         await js("$('prompt').value='QA wait for stop'; controls(); $('composer').requestSubmit()");
         await wait('running task can be stopped', () => fs.existsSync(file('running-for-stop')) && js("!busy && $('stop').checkVisibility()"));
         assert.equal(await js(`(() => {
+          const icon = document.querySelector('.nav-task[aria-current="page"] #runningModelIcon');
+          const ring = icon?.querySelector('circle');
+          return icon?.checkVisibility() && !!ring && getComputedStyle(icon.querySelector('use')).animationName === 'none' &&
+            getComputedStyle(ring).animationName === (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'turn-spinner');
+        })()`), true);
+        assert.equal(await js(`(() => {
           const previous = window.confirm;
           let confirmations = 0;
           window.confirm = () => { confirmations++; return false; };
@@ -511,6 +517,7 @@ app.on('browser-window-created', (_, win) =>
           return confirmations;
         })()`), 0);
         await wait('stopped run', () => js("!busy && api.output(task.id).then(o => o.run?.state === 'interrupted')"));
+        await wait('sidebar running indicator clears', () => js("!runningModelIcon.checkVisibility()"));
         await js("$('newTask').click()");
         await wait('new private draft', () => js('!busy && !task'));
         assert.equal(await js('project?.id'), gitTask.project);

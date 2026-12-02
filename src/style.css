@@ -406,15 +406,19 @@ dialog input {
 }
 .nav-task[aria-current='page'] {
   position: relative;
-  padding-right: 32px;
+  padding-right: 36px;
 }
 #runningModelIcon {
   position: absolute;
-  right: 10px;
+  right: 6px;
   top: 50%;
   transform: translateY(-50%);
   fill: currentColor;
   color: var(--text);
+}
+#runningModelIcon circle {
+  stroke: var(--info);
+  transform-origin: center;
 }
 #brand-claude { fill: light-dark(#b65d41, #e39779); }
 #brand-deepseek { fill: light-dark(#4364c8, #87a8ff); }
@@ -1487,6 +1491,7 @@ select option {
   border-right-color: var(--info);
 }
 @media (prefers-reduced-motion: no-preference) {
+  #runningModelIcon:not([hidden]) circle,
   .task-header:has(#detailTitle.running)::before { animation: turn-spinner 1s linear infinite; }
 }
 @keyframes turn-spinner { to { transform: rotate(1turn); } }
