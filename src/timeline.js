@@ -297,7 +297,7 @@ const timelineView = (() => {
     if (turn.truncated)
       article.append(node('small', '此回复仅显示已同步的前 131072 个字符。'));
     fragment.append(article);
-    const row = { status, toggle, content, final, sections: [], changes, fork };
+    const row = { status, toggle, content, final, sections: [], changes, fork, stack, steerCount: 0 };
     s.rows.set(turn.seq, row);
     return row;
   }
@@ -330,6 +330,17 @@ const timelineView = (() => {
     const fragment = document.createDocumentFragment();
     for (const turn of items.slice().reverse()) {
       const row = s.rows.get(turn.seq) || insert(s, turn, fragment);
+      for (const steer of (turn.steers || []).slice(row.steerCount)) {
+        row.stack.append(node('p', '引导：' + steer.prompt, 'question'));
+        if (steer.images) {
+          const strip = node('div', '', 'image-strip');
+          row.stack.append(strip);
+          chatImages.history(strip, s.local, steer.id, s.urls).catch(error => {
+            if (strip.isConnected) strip.textContent = errorText(error);
+          });
+        }
+        row.steerCount++;
+      }
       updateContent(row, turn);
       if (row.fork) row.fork.hidden = turn.state !== 'done';
       let status = turn.state === 'running' ? '工作中' : labels[turn.state] || turn.state;

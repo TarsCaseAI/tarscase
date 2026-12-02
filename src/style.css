@@ -1898,9 +1898,15 @@ select option {
   text-overflow: ellipsis;
 }
 #pendingRows .icon-button { width: 24px; height: 24px; color: var(--muted); }
+#pendingRows .queue-steer {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--edge);
+  font-size: 12px;
+}
 #pendingRows .ui-icon { width: 14px; height: 14px; }
 @media (hover: hover) {
-  #pendingRows li:not(:hover, :focus-within) button { opacity: 0; }
+  #pendingRows li:not(:hover, :focus-within) .icon-button { opacity: 0; }
 }
 #queueText {
   width: 100%;

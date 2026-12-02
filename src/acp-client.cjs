@@ -77,17 +77,22 @@ async function modelCatalog(command, cwd) {
 }
 
 class AcpTurn {
-  constructor(adapter, onText, onTool = () => {}, onCapabilities = () => {}) {
+  constructor(adapter, onText, onTool = () => {}, onCapabilities = () => {}, onSteerApplied = () => {}) {
     this.external = adapter.stream ? adapter : null;
     this.onTool = onTool;
     this.onCapabilities = onCapabilities;
     this.lastEvent = Date.now();
     this.pending = new Map();
+    this.steerRequests = new Set();
     this.cancelled = false;
     this.connection = client({ name: 'tarscase' })
       .onRequest('session/request_permission', (context) =>
         this.requestPermission(context),
       )
+      .onNotification('_lody/session/steer_applied', params => params, ({ params }) => {
+        if (this.nativeSteer && params?.sessionId === this.sessionId && typeof params.steerId === 'string')
+          onSteerApplied(params.steerId);
+      })
       .onNotification('session/update', ({ params }) => {
         const update = params.update;
         if (
@@ -175,10 +180,41 @@ class AcpTurn {
     if (!pending) throw Error('这项批准请求已结束。');
     pending.answer(allow);
   }
+  steerMode(item, first) {
+    if (!this.prompting || this.cancelled || item.steer_run) return null;
+    const requested = JSON.parse(item.model_options);
+    if (this.nativeSteer && item.permission === this.permission &&
+        (!item.images || this.supportsImages) &&
+        Object.entries(requested || {}).every(([key, value]) => value == null || value === this.activeOptions[key]))
+      return 'native';
+    return first ? 'interrupt' : null;
+  }
+  async steer(id, prompt) {
+    const request = this.connection.agent.request('_lody/session/steer', {
+      sessionId: this.sessionId, steerId: id, prompt,
+    }, { signal: AbortSignal.timeout(10000) });
+    this.steerRequests.add(request);
+    try {
+      const result = await request;
+      if (result?.outcome === 'failed') return false;
+      if (result?.outcome !== 'injected') throw Error('未收到有效的引导回执。');
+      return true;
+    } catch (error) {
+      if (error.code === -32600) return false;
+      throw error;
+    } finally {
+      this.steerRequests.delete(request);
+    }
+  }
   async run(task, resume, prompt, permission, options) {
     const agent = this.connection.agent;
     try {
       const caps = await initialize(agent);
+      const steer = caps?._meta?.lody?.steering;
+      this.nativeSteer = steer?.version === 1 && steer.transport === 'request' &&
+        steer.upstreamTurn === 'same' && steer.configPolicy === 'active';
+      this.supportsImages = !!caps?.promptCapabilities?.image;
+      this.permission = permission;
       this.onCapabilities({
         protocol: PROTOCOL_VERSION,
         image: !!caps?.promptCapabilities?.image,
@@ -231,8 +267,8 @@ class AcpTurn {
             ? managedCodex.modeFor(task, permission)
             : permission,
         });
+      let config = session.configOptions || [];
       if (this.external && options) {
-        let config = session.configOptions || [];
         for (const [id, value] of [
           ['model', options.model],
           ['reasoning_effort', options.effort],
@@ -266,6 +302,12 @@ class AcpTurn {
         }
       }
       if (this.cancelled) return 'cancelled';
+      const value = id => config.find(entry => entry.id === id)?.currentValue;
+      this.activeOptions = {
+        model: options?.model || value('model'),
+        effort: options?.effort || value('reasoning_effort'),
+        tier: options?.tier || (['on', 'fast', true].includes(value('fast-mode')) ? 'priority' : 'default'),
+      };
       this.prompting = true;
       const result = await agent.request('session/prompt', {
         sessionId: this.sessionId,
@@ -284,6 +326,7 @@ class AcpTurn {
     } finally {
       clearTimeout(this.cancelTimer);
       this.prompting = false;
+      if (this.steerRequests.size) await Promise.allSettled(this.steerRequests);
       for (const request of this.pending.values()) request.abort();
       this.connection.close();
       this.external?.close();

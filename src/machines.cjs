@@ -274,8 +274,10 @@ class MachineClient {
         if (reply.length > 131072) break;
       }
       reply ||= row.reply || '';
+      const prompt = this.runner?.promptWithSteers(row) ?? row.prompt;
       return {
         ...row,
+        prompt: prompt.length > 64000 ? prompt.slice(0, 63999) + '…' : prompt,
         reply: reply.slice(0, 131072),
         truncated: reply.length > 131072,
       };

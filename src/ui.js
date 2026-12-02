@@ -278,7 +278,7 @@ async function refreshOutput() {
   queuedInputs = data.pending || [];
   modelPicker.restore(data.modelOptions, data.lastModel);
   showApproval(id, data.latestId, data.approval);
-  pendingView.render(id, queuedInputs, data.running, data.queueError);
+  pendingView.render(id, queuedInputs, data.running ? data.latestId : null, data.queueError);
   runInfo = data.run;
   if (runInfo) runInfo.activity = data.activity;
   const finished = running && !data.running;

@@ -27,6 +27,7 @@ class Runner {
     this.canDispatch = canDispatch;
     this.onSettled = onSettled;
     this.editing = new Set();
+    this.handoffs = new Map();
     this.continuing = new Set();
     this.automatic = new Set();
     this.queueErrors = new Map();
@@ -70,6 +71,8 @@ class Runner {
     this.db
       .exec(`CREATE TABLE IF NOT EXISTS pending_inputs(id TEXT PRIMARY KEY,task TEXT NOT NULL REFERENCES tasks(id),prompt TEXT NOT NULL, images INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS pending_task ON pending_inputs(task);
+      CREATE TABLE IF NOT EXISTS run_steers(id TEXT PRIMARY KEY,run TEXT NOT NULL REFERENCES runs(id),prompt TEXT NOT NULL,images INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS steers_by_run ON run_steers(run);
       CREATE TABLE IF NOT EXISTS withdrawn_inputs(id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id));
       CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY, task TEXT NOT NULL, digest TEXT NOT NULL, draft TEXT);
       CREATE TABLE IF NOT EXISTS submission_images(run TEXT NOT NULL REFERENCES submissions(id),name TEXT NOT NULL,bytes BLOB NOT NULL,PRIMARY KEY(run,name));
@@ -119,7 +122,7 @@ class Runner {
     this.db
       .exec(`CREATE TRIGGER IF NOT EXISTS run_state_revision AFTER UPDATE OF state ON runs
       WHEN OLD.state != NEW.state BEGIN UPDATE runs SET revision=revision+1 WHERE id=NEW.id; END`);
-    for (const name of ['permission', 'model_options']) {
+    for (const name of ['permission', 'model_options', 'steer_run']) {
       if (!pendingColumns.some((column) => column.name === name))
         this.db.exec('ALTER TABLE pending_inputs ADD COLUMN ' + name + ' TEXT');
     }
@@ -167,6 +170,7 @@ class Runner {
       )
       .all(task, task, before);
     for (const turn of turns) {
+      turn.steers = this.steers(turn.id);
       turn.inherited = turn.owner !== task;
       const messages = this.messages(turn.id);
       turn.reply = this.reply(turn, messages);
@@ -269,9 +273,69 @@ class Runner {
   pending(task) {
     return this.db
       .prepare(
-        'SELECT id,prompt,images,permission,model_options FROM pending_inputs WHERE task=? ORDER BY rowid',
+        'SELECT id,prompt,images,permission,model_options,steer_run FROM pending_inputs WHERE task=? ORDER BY rowid',
       )
       .all(task);
+  }
+  steers(run) {
+    return this.db.prepare('SELECT id,prompt,images FROM run_steers WHERE run=? ORDER BY rowid').all(run);
+  }
+  promptWithSteers(run) {
+    return [run.prompt, ...this.steers(run.id).map(item => '引导：' + item.prompt)].join('\n\n');
+  }
+  applySteer(run, id) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('DELETE FROM pending_inputs WHERE id=? AND steer_run=? RETURNING prompt,images').get(id, run);
+      if (row) {
+        this.db.prepare('INSERT INTO run_steers(id,run,prompt,images) VALUES(?,?,?,?)').run(id, run, row.prompt, row.images);
+        this.db.prepare('UPDATE runs SET revision=revision+1 WHERE id=?').run(run);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  async steerInput(task, id, run, mode) {
+    const active = this.latest(task);
+    const session = this.sessions.get(run);
+    const pending = this.pending(task);
+    const item = pending.find(row => row.id === id);
+    if (!item || !session || active?.id !== run || active.state !== 'running' ||
+        !this.canDispatch() || this.editing.has(id) || this.handoffs.has(task) ||
+        !mode || mode !== session.steerMode(item, pending[0] === item))
+      throw Error('运行或待发送消息已变化，请核对队列。');
+    if (mode === 'interrupt') {
+      this.handoffs.set(task, id);
+      try {
+        this.automatic.delete(run);
+        await this.cancelAndWait(active, session);
+        if (this.handoffs.get(task) === id && this.canDispatch() &&
+            this.latest(task, true)?.id === run && this.pending(task)[0]?.id === id)
+          this.resumeQueue(task);
+      } finally {
+        if (this.handoffs.get(task) === id) this.handoffs.delete(task);
+      }
+      return;
+    }
+    const prompt = this.promptBlocks(item.prompt, id);
+    // Claim before writing to the engine. A crash or a lost receipt must not replay this input.
+    const claimed = this.db.prepare(
+      'UPDATE pending_inputs SET steer_run=? WHERE task=? AND id=? AND steer_run IS NULL',
+    ).run(run, task, id);
+    if (!claimed.changes) throw Error('这条消息的引导状态已变化。');
+    let accepted;
+    try {
+      accepted = await session.steer(id, prompt);
+    } catch {
+      if (this.db.prepare('SELECT 1 FROM run_steers WHERE id=?').get(id)) return;
+      throw Error('引导结果待核实。消息已暂停自动发送。');
+    }
+    if (!accepted) {
+      const refused = this.db.prepare('UPDATE pending_inputs SET steer_run=NULL WHERE id=? AND steer_run=?').run(id, run);
+      if (refused.changes) throw Error('引擎未接收引导，消息仍在待发送队列中。');
+    }
   }
   submit(
     task,
@@ -446,10 +510,18 @@ class Runner {
         }))
       : chatImages.read(this.workspace.data, id);
   }
+  promptBlocks(prompt, id) {
+    return [
+      { type: 'text', text: prompt },
+      ...this.storedImages(id).map(({ bytes, mime }) => ({
+        type: 'image', mimeType: mime, data: bytes.toString('base64'),
+      })),
+    ];
+  }
   queued(task, id) {
     const row = this.db
       .prepare(
-        'SELECT id,prompt,images FROM pending_inputs WHERE task=? AND id=?',
+        'SELECT id,prompt,images,steer_run FROM pending_inputs WHERE task=? AND id=?',
       )
       .get(task, id);
     if (!row) throw Error('这条消息已开始或已撤回。');
@@ -457,11 +529,13 @@ class Runner {
   }
   beginEdit(task, id) {
     const row = this.queued(task, id);
+    if (row.steer_run || this.handoffs.get(task) === id) throw Error('已请求引导，暂时无法编辑。');
     this.editing.add(id);
     return row;
   }
   endEdit(task, id, text) {
-    this.queued(task, id);
+    const row = this.queued(task, id);
+    if (row.steer_run || this.handoffs.get(task) === id) throw Error('已请求引导，暂时无法编辑。');
     if (text !== null)
       this.db
         .prepare('UPDATE pending_inputs SET prompt=? WHERE task=? AND id=?')
@@ -472,7 +546,9 @@ class Runner {
   withdraw(task, id) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.queued(task, id);
+      const row = this.queued(task, id);
+      if (this.sessions.has(row.steer_run) || this.handoffs.get(task) === id)
+        throw Error('正在引导当前回复，请等待结果。');
       this.db.prepare('DELETE FROM submission_images WHERE run=?').run(id);
       this.db.prepare('INSERT INTO withdrawn_inputs VALUES(?,?)').run(id, task);
       this.db
@@ -488,6 +564,7 @@ class Runner {
     this.continueQueue(task);
   }
   pauseQueues() {
+    this.handoffs.clear();
     for (const row of this.db.prepare('SELECT id FROM pending_inputs').all())
       this.slots.waiting.delete(this.slotKey(row.id));
     this.automatic.clear();
@@ -569,7 +646,7 @@ class Runner {
     this.ensureIdle(task);
     const row = this.db
       .prepare(
-        'SELECT id,prompt,permission,model_options FROM pending_inputs WHERE task=? ORDER BY rowid LIMIT 1',
+        'SELECT id,steer_run FROM pending_inputs WHERE task=? ORDER BY rowid LIMIT 1',
       )
       .get(task);
     if (!row) {
@@ -578,12 +655,13 @@ class Runner {
       return;
     }
     if (this.editing.has(row.id)) return;
+    if (row.steer_run) throw Error('引导结果待核实。请核对当前回复后撤回此条，或重新发送。');
     this.queueErrors.delete(task);
     this.continuing.delete(task);
     const launch = () => {
       if (!this.canDispatch() || this.editing.has(row.id)) return false;
       const current = this.pending(task)[0];
-      if (current?.id !== row.id || this.status(task)?.state === 'running')
+      if (current?.id !== row.id || current.steer_run || this.status(task)?.state === 'running')
         return false;
       try {
         this.start(
@@ -714,8 +792,8 @@ class Runner {
   images(task, run) {
     if (
       !this.db
-        .prepare(`SELECT 1 FROM runs WHERE id=? AND id IN (${visibleRuns})`)
-        .get(run, task, task)
+        .prepare(`SELECT 1 WHERE coalesce((SELECT run FROM run_steers WHERE id=?), ?) IN (${visibleRuns})`)
+        .get(run, run, task, task)
     )
       throw Error('当前对话没有这条记录。');
     return this.storedImages(run);
@@ -755,14 +833,7 @@ class Runner {
     const fd = fs.openSync(logFile, 'a');
     let recorded = false;
     try {
-      const content = [
-        { type: 'text', text: prompt },
-        ...this.storedImages(id).map(({ bytes, mime }) => ({
-          type: 'image',
-          mimeType: mime,
-          data: bytes.toString('base64'),
-        })),
-      ];
+      const content = this.promptBlocks(prompt, id);
       const legacyHistory = command.native === 'deepseek' && this.db.prepare(
         "SELECT 1 FROM runs WHERE task=? AND native_engine IS NULL AND state='done' LIMIT 1"
       ).get(taskId) && !this.db.prepare(
@@ -777,7 +848,7 @@ class Runner {
         if (
           queued &&
           !this.db
-            .prepare('DELETE FROM pending_inputs WHERE task=? AND id=?')
+            .prepare('DELETE FROM pending_inputs WHERE task=? AND id=? AND steer_run IS NULL')
             .run(taskId, id).changes
         )
           throw Error('这条消息已开始或已撤回。');
@@ -842,6 +913,7 @@ class Runner {
             'engine.capabilities.' + task.engine,
             JSON.stringify(caps),
           ),
+        (input) => this.applySteer(id, input),
       );
       this.sessions.set(id, session);
       this.automatic.add(id);
@@ -899,6 +971,7 @@ class Runner {
     }
   }
   stop(task) {
+    this.handoffs.delete(task);
     const run = this.status(task);
     if (!run || run.state !== 'running') return;
     const session = this.sessions.get(run.id);
@@ -950,6 +1023,8 @@ class Runner {
         latest?.id,
         latest?.revision,
         session?.approval?.id,
+        !!session?.prompting,
+        this.handoffs.get(task),
         activity,
         this.queueErrors.get(task),
         pair?.version,
@@ -966,7 +1041,11 @@ class Runner {
       latestId: latest?.id,
       timelineCursor: latest && latest.id + ':' + latest.revision,
       approval: this.sessions.get(latest?.id)?.approval,
-      pending: this.pending(task),
+      pending: this.pending(task).map((item, index) => ({
+        ...item,
+        steerMode: session?.steerMode(item, index === 0) ?? null,
+        steering: this.handoffs.get(task) === item.id || this.sessions.has(item.steer_run),
+      })),
       queueError: this.queueErrors.get(task),
     };
     const selection =

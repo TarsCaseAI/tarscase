@@ -55,13 +55,13 @@ const pendingView = (() => {
     b.onclick = () => action(click);
     return b;
   };
-  function render(taskId, items = [], active = false, issue = '') {
+  function render(taskId, items = [], activeRun = null, issue = '') {
     $('pendingBox').hidden = !taskId || !items.length;
     $('pendingCount').textContent = items.length + ' 条待发送';
-    $('resumeQueue').hidden = active;
+    $('resumeQueue').hidden = !!activeRun || !!items[0]?.steer_run;
     $('queueIssue').hidden = !issue;
     $('queueIssue').textContent = issue || '';
-    const version = JSON.stringify([taskId, items]);
+    const version = JSON.stringify([taskId, activeRun, items]);
     if (version === previous) return;
     previous = version;
     $('pendingRows').replaceChildren(
@@ -71,23 +71,38 @@ const pendingView = (() => {
         text.textContent =
           item.prompt + (item.images ? ' · ' + item.images + ' 张图片' : '');
         text.title = item.prompt;
-        li.append(
-          text,
-          button('编辑', async () => {
-            const row = await api.beginQueueEdit(taskId, item.id);
-            editing = { taskId, id: item.id };
-            $('queueText').value = row.prompt;
-            $('queueImages').hidden = !row.images;
-            $('queueImages').textContent =
-              '随消息发送的图片 · ' + row.images + ' 张';
-            $('queueEditor').showModal();
-            $('queueText').focus();
-          }),
-          button('撤回', async () => {
-            await api.withdrawInput(taskId, item.id);
-            await refreshOutput();
-          }),
-        );
+        li.append(text);
+        if (item.steerMode || item.steering || item.steer_run) {
+          const steer = document.createElement('button');
+          steer.type = 'button';
+          steer.className = 'queue-steer';
+          steer.disabled = !item.steerMode || item.steering;
+          steer.textContent = item.steering ? '引导中…' : item.steer_run ? '引导待核实' : '引导';
+          steer.title = item.steer_run && !item.steering ? '请核对回复，确认后可撤回这条待发送消息'
+            : item.steerMode === 'interrupt' ? '停止当前回复，接着发送这条消息' : '用这条消息引导当前回复';
+          steer.onclick = () => action(async () => {
+            try { await api.steerInput(taskId, item.id, activeRun, item.steerMode); }
+            finally { await refreshOutput(); }
+          });
+          li.append(steer);
+        }
+        const edit = button('编辑', async () => {
+          const row = await api.beginQueueEdit(taskId, item.id);
+          editing = { taskId, id: item.id };
+          $('queueText').value = row.prompt;
+          $('queueImages').hidden = !row.images;
+          $('queueImages').textContent =
+            '随消息发送的图片 · ' + row.images + ' 张';
+          $('queueEditor').showModal();
+          $('queueText').focus();
+        });
+        const withdraw = button('撤回', async () => {
+          await api.withdrawInput(taskId, item.id);
+          await refreshOutput();
+        });
+        edit.disabled = !!item.steer_run || item.steering;
+        withdraw.disabled = item.steering;
+        li.append(edit, withdraw);
         return li;
       }),
     );

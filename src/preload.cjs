@@ -85,6 +85,7 @@ const channels = [
   'beginQueueEdit',
   'endQueueEdit',
   'withdrawInput',
+  'steerInput',
   'resumeQueue',
   'retryPair',
   'stopPair',

@@ -154,7 +154,7 @@ function historyPrompt(runner, task, thread, legacyHistory = false) {
     )
     .all(task, task);
   const transcript = history.map((row) => ({
-    user: row.prompt,
+    user: runner.promptWithSteers(row),
     assistant: runner.reply(row) || '',
     state: row.state,
   }));

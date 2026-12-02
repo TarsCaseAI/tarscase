@@ -674,6 +674,7 @@ else {
       runner.endEdit(task, id, text),
     );
     bind('withdrawInput', ({ runner }, task, id) => runner.withdraw(task, id));
+    bind('steerInput', ({ runner }, task, id, run, mode) => runner.steerInput(task, id, run, mode));
     bind('resumeQueue', ({ runner }, task) => runner.resumeQueue(task));
     bind('retryPair', ({runner},task) => runner.pair.retry(task));
     bind('stopPair', ({runner},task) => runner.pair.stop(task));
