@@ -1,5 +1,6 @@
 const api = window.studio;
 const $ = (id) => document.getElementById(id);
+const runningModelIcon = $('runningModelIcon');
 const labels = {
   open: '进行中',
   review: '待合并',
@@ -81,6 +82,19 @@ function projectFolderButton(name, expanded, onClick) {
   button.append(icon, label);
   return button;
 }
+function showRunningModel(engine, model, active) {
+  runningModelIcon.toggleAttribute('hidden', !active);
+  const title = runningModelIcon.querySelector('title');
+  title.textContent = active ? '运行中 · ' + (model || engineNames[engine]) : '';
+  if (!active) return;
+  const name = model?.split('/').at(-1) || '';
+  let brand = engine;
+  if (/^(gpt|chatgpt|codex|o[1-9]\d*)\b/i.test(name)) brand = 'codex';
+  else if (/^(claude|opus|sonnet|haiku)\b/i.test(name)) brand = 'claude';
+  else if (/^deepseek\b/i.test(name)) brand = 'deepseek';
+  else if (/^(kimi|moonshot|k[23])\b/i.test(name)) brand = 'kimi';
+  runningModelIcon.querySelector('use').setAttribute('href', '#brand-' + brand);
+}
 function taskButton(t) {
   const button = navButton(t.title, async () => {
     if (t.unread) await api.setTaskFlag(t.id, 'unread', false);
@@ -92,7 +106,11 @@ function taskButton(t) {
   button.title = [t.title, labels[t.state], t.pinned && '已置顶', t.unread && '未读'].filter(Boolean).join(' · ');
   button.setAttribute('aria-label', button.title);
   sidebarMenu.attach(button, () => sidebarMenu.conversation(t));
-  if (t.id === task?.id) button.setAttribute('aria-current', 'page');
+  if (t.id === task?.id) {
+    button.setAttribute('aria-current', 'page');
+    button.setAttribute('aria-describedby', 'runningModelTitle');
+    button.append(runningModelIcon);
+  }
   return button;
 }
 const sidebarLimits = new Map();
@@ -284,6 +302,7 @@ async function refreshOutput() {
   if (runInfo) runInfo.activity = data.activity;
   const finished = running && !data.running;
   running = data.running;
+  showRunningModel(task.engine, data.runningModel, running);
   if (finished) gitSidebar.refresh();
   log = data.log;
   display();
@@ -488,6 +507,7 @@ window.addEventListener('storage', event => {
 });
 function selectDraft(key, submission) {
   if (key === draftKey) return;
+  showRunningModel(null, null, false);
   if (submission?.creation && !$('prompt').value) drafts.delete(draftKey);
   else drafts.set(draftKey, {
     ...drafts.get(draftKey),

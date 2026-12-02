@@ -14,3 +14,7 @@ Upstream license files are included in resources/legal.
 The project base-branch selection order is adapted from LodyAI/Lody,
 packages/components/src/lib/chat-landing-git-state.ts (Apache-2.0),
 revision 3647ed983f49b8b62cc4e8617359f93408009c31. tarscase applies it to local Git branches.
+
+The OpenAI, Claude, DeepSeek and Kimi sidebar glyphs are adapted into SVG symbols
+from LodyAI/Lody, packages/components/src/components/icons (Apache-2.0),
+revision a9aea55cfa7bb7a720e678597a43f8271fe9bddf.

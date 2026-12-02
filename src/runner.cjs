@@ -1067,6 +1067,7 @@ class Runner {
       run: run ?? null,
       log: '',
       running: latest?.state === 'running',
+      runningModel: latest?.state === 'running' ? JSON.parse(latest.model_options)?.model ?? null : null,
       latestId: latest?.id,
       timelineCursor: latest && latest.id + ':' + latest.revision,
       approval: this.sessions.get(latest?.id)?.approval,

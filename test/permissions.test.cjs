@@ -84,6 +84,7 @@ test('Codex pauses for a decision and applies the queued mode on resume', async 
   const approval = await until(() => runner.output(task).approval);
   assert.match(approval.detail, /git status/);
   assert.equal(runner.output(task).lastModel, 'model-two');
+  assert.equal(runner.output(task, null, { summary: true }).runningModel, 'model-one');
   assert.equal(runner.timeline(task)[0].tools[0].approval, 'waiting');
   assert.throws(() =>
     runner.answerApproval(

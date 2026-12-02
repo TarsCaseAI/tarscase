@@ -406,17 +406,18 @@ dialog input {
 }
 .nav-task[aria-current='page'] {
   position: relative;
-  padding-right: 25px;
+  padding-right: 32px;
 }
-body:has(.task-header:not([hidden]) #detailTitle.running) .nav-task[aria-current='page']::after {
-  content: '';
+#runningModelIcon {
   position: absolute;
-  right: 12px;
-  top: calc(50% - 5px);
-  width: 12px;
-  height: 12px;
-  background: radial-gradient(circle at 1.5px 1.5px, var(--info) 1px, transparent 1.5px) 0 0 / 4px 4px;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  fill: currentColor;
+  color: var(--text);
 }
+#brand-claude { fill: light-dark(#b65d41, #e39779); }
+#brand-deepseek { fill: light-dark(#4364c8, #87a8ff); }
 .rail-hint {
   font-size: 12px;
   margin: 8px 10px;
