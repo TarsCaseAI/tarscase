@@ -448,6 +448,9 @@ class MachineClient {
       const data = {
         name: this.name,
         syncId: randomUUID(),
+        os: process.platform,
+        version: require('../package.json').version,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         gitReads: this.capabilities.includes('remote-git'),
         projectBranches: this.capabilities.includes('project-branches'),
         rename: this.store.getSetting('machine.pendingName') === this.name,

@@ -320,10 +320,21 @@ class AcpTurn {
       if (!caps?.sessionCapabilities?.resume)
         throw Error('引擎不支持恢复已有会话。');
       this.sessionId = this.external?.thread || task.id;
-      session = await agent.request('session/resume', {
-        ...params,
-        sessionId: this.sessionId,
-      });
+      try {
+        session = await agent.request('session/resume', {
+          ...params,
+          sessionId: this.sessionId,
+        });
+      } catch {
+        // Session token expired or engine restarted — start a fresh session.
+        if (this.external) {
+          this.external.onThread?.(null);
+          this.external.thread = null;
+        }
+        session = await agent.request('session/new', params);
+        this.sessionId = session.sessionId;
+        this.external?.onThread(this.sessionId);
+      }
     } else {
       session = await agent.request('session/new', params);
       this.sessionId = session.sessionId;
