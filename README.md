@@ -18,7 +18,7 @@ npm test
 npm start
 ```
 
-`npm run build:win` 生成 `dist\tarscase-0.1.2-x64-setup.exe` 和可直接运行的 `dist\win-unpacked\tarscase.exe`。构建工具和 Electron 版本锁定在 package-lock.json。首次使用 Codex 时，在「本机引擎配置」连接 ChatGPT、输入 OpenAI API Key，或选择本机已有的登录。
+`npm run build:win` 生成 `dist\tarscase-0.1.3-x64-setup.exe` 和可直接运行的 `dist\win-unpacked\tarscase.exe`。构建工具和 Electron 版本锁定在 package-lock.json。首次使用 Codex 时，在「本机引擎配置」连接 ChatGPT、输入 OpenAI API Key，或选择本机已有的登录。
 
 ## 使用
 
