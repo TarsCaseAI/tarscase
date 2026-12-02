@@ -416,7 +416,7 @@ else {
       if (enabled) customUrl = address ? endpoint(address) : '';
       const url = enabled ? customUrl || (defaultSyncUrl && endpoint(defaultSyncUrl)) : '';
       if (enabled && !url) throw Error('请填写设备目录地址。');
-      const name = input.name.trim();
+      const name = input.name === undefined ? previous.name : input.name.trim();
       if (!name || name.length > 100)
         throw Error('请填写有效的设备名称。');
       store.db.exec('BEGIN IMMEDIATE');
@@ -489,6 +489,11 @@ else {
         store.setSetting('engine.preferred', id);
       machines?.sync().catch(() => {});
       return p;
+    });
+    bind('removeEngineKey', ({ store }, id, account) => {
+      const profile = engines.removeKey(store, id, account);
+      machines?.sync().catch(() => {});
+      return profile;
     });
     bind('chooseEngineFile', async () => {
       const r = await chooseFile({

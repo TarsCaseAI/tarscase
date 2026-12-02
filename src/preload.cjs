@@ -44,6 +44,7 @@ const channels = [
   'codexUsage',
   'codexForecast',
   'saveEngine',
+  'removeEngineKey',
   'chooseEngineFile',
   'remoteCatalog',
   'remoteGit',

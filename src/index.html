@@ -635,24 +635,26 @@
           <h3 id="machineSettingsTitle">我的机器</h3>
           <button type="button" data-close>关闭</button>
         </div>
-        <label
-          >本机名称<input id="deviceName" required maxlength="100"
-        /></label>
-        <label class="check"><input id="enableDeviceSync" type="checkbox" aria-describedby="syncDisclosure" />开启多机同步</label>
-        <p id="syncDisclosure">开启后，同账号设备可看到项目和对话、发起任务和处理批准。设备目录会保存同步的对话，并按需转发 Git 差异。</p>
-        <details id="customDirectory">
-          <summary>高级设置</summary>
-          <label>自建设备目录地址<input id="deviceUrl" type="url" aria-describedby="directoryHint" /></label>
-          <small id="directoryHint"></small>
-        </details>
+        <div class="account-heading">
+          <span>本机名称 <strong id="settingsMachineName"></strong></span>
+          <button id="renameLocalDevice" type="button" class="link">重命名</button>
+        </div>
+        <label>设备目录地址<input id="deviceUrl" type="url" /></label>
+        <p id="syncDisclosure">目录会保存同步的对话，并按需转发 Git 差异。同账号设备可查看项目和对话、发起任务和处理批准。</p>
+        <div class="actions">
+          <button id="disconnectDevice" type="button" hidden>断开连接</button>
+          <button id="saveDevice" class="primary" type="submit" aria-describedby="syncDisclosure">连接设备目录</button>
+        </div>
         <p id="deviceStatus" role="status"></p>
-        <button id="saveDevice" class="primary">保存连接设置</button>
       </form>
-      <p id="capabilityReport"></p>
-      <button id="storageUsage" type="button">查看本机存储占用</button>
-      <output id="storageSizes" aria-live="polite"></output>
       <ul id="deviceList" aria-label="我的设备"></ul>
       <div id="remoteOutbox" aria-label="最近的远程请求"></div>
+      <details id="connectionDetails">
+        <summary>连接与存储详情</summary>
+        <p id="capabilityReport"></p>
+        <button id="storageUsage" type="button">查看本机存储占用</button>
+        <output id="storageSizes" aria-live="polite"></output>
+      </details>
     </dialog>
     <dialog
       id="engineSettings"
@@ -701,15 +703,13 @@
             <option value="moonshot">Moonshot 开放平台（中国）</option>
           </select>
         </label>
-        <label id="keyField"
-          >API Key<input
-            id="engineKey"
-            type="password"
-            autocomplete="new-password"
-        /></label>
-        <label id="clearKeyField" class="check"
-          ><input id="clearEngineKey" type="checkbox" />移除已保存的 Key</label
-        >
+        <div id="keyField">
+          <div class="account-heading">
+            <label id="engineKeyLabel" for="engineKey">API Key</label>
+            <button id="removeEngineKey" type="button" class="link" hidden>移除已保存的密钥</button>
+          </div>
+          <input id="engineKey" type="password" autocomplete="new-password" />
+        </div>
         <p id="engineHint"></p>
         <p id="engineStatus" role="status"></p>
         <button id="saveEngine" class="primary">保存引擎</button>

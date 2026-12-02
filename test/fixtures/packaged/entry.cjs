@@ -174,8 +174,12 @@ app.on('browser-window-created', (_, win) =>
           assert.deepEqual(names, ['Codex', 'Claude', 'DeepSeek', 'Kimi']);
           await js("$('profileEngine').querySelector('[data-engine=kimi]').click()");
           assert.ok(await js("$('kimiAccount').checkVisibility() && $('engineKey').checkVisibility() && !$('engineFile').checkVisibility()"));
+          assert.equal(await js("$('engineKeyLabel').textContent"), 'Kimi Code API Key');
+          await js("$('kimiAccount').value='moonshot'; $('kimiAccount').dispatchEvent(new Event('change'))");
+          assert.equal(await js("$('engineKeyLabel').textContent"), 'Moonshot API Key');
           await js("$('profileEngine').querySelector('[data-engine=deepseek]').click()");
           assert.ok(await js("$('engineKey').checkVisibility() && !$('kimiAccount').checkVisibility() && !$('engineFile').checkVisibility()"));
+          assert.equal(await js("$('engineKeyLabel').textContent"), 'DeepSeek API Key');
         }
         await js("$('dismissEngine').click()");
       }
@@ -314,16 +318,23 @@ app.on('browser-window-created', (_, win) =>
         );
         assert.equal(fs.readFileSync(file('local-effects'), 'utf8'), '11');
         await js("$('accountMenu').click(); $('accountEngine').click()");
-        await wait('default engine settings', () => js("$('engineSettings').open"));
+        await wait('default engine settings', () => js("$('engineSettings').open && $('engineSettingsTitle').textContent==='新对话默认引擎' && $('accountDialog').ariaBusy!=='true'"));
         await js(
           "$('profileEngine').querySelector('[data-engine=deepseek]').click()",
         );
         await js(
-          "$('engineKey').value='qa-only'; $('saveEngine').click()",
+          "$('engineModel').value='qa-saved'; $('engineKey').value='qa-only'; $('saveEngine').click()",
         );
         await wait('saved default engine', () =>
           js("api.initialEngine().then(e => e.preferred === 'deepseek')"),
         );
+        await wait('saved key action', () => js("$('removeEngineKey')?.checkVisibility() && !$('saveEngine').disabled"));
+        await js("$('engineModel').value='qa-draft'; $('removeEngineKey').click()");
+        await wait('removed only the saved key', () => js("api.engineProfiles().then(ps => ps.some(p => p.id==='deepseek' && !p.hasKey && p.model==='qa-saved'))"));
+        await wait('key removal finished', () => js("!$('saveEngine').disabled && $('removeEngineKey').hidden"));
+        assert.equal(await js("$('engineModel').value"), 'qa-draft');
+        await js("$('engineModel').value='qa-saved'; $('engineKey').value='qa-only'; $('saveEngine').click()");
+        await wait('replacement key saved', () => js("!$('saveEngine').disabled && api.engineProfiles().then(ps => ps.some(p => p.id==='deepseek' && p.hasKey))"));
         assert.equal(await js("$('runEngine').value"), 'claude');
         await js("$('dismissEngine').click()");
         assert.equal(await js("$('accountDialog').open"), true);
@@ -447,6 +458,16 @@ app.on('browser-window-created', (_, win) =>
             o.modelOptions.effort === 'low' && task.id === ${JSON.stringify(original.task)} &&
             o.run.thread === ${JSON.stringify(original.thread)})`));
         }
+        await js("$('prompt').value='QA wait for stop'; controls(); $('composer').requestSubmit()");
+        await wait('running task can be stopped', () => fs.existsSync(file('running-for-stop')) && js("!busy && $('stop').checkVisibility()"));
+        assert.equal(await js(`(() => {
+          const previous = window.confirm;
+          let confirmations = 0;
+          window.confirm = () => { confirmations++; return false; };
+          try { $('stop').click(); } finally { window.confirm = previous; }
+          return confirmations;
+        })()`), 0);
+        await wait('stopped run', () => js("!busy && api.output(task.id).then(o => o.run?.state === 'interrupted')"));
         await js("$('newTask').click()");
         await wait('new private draft', () => js('!busy && !task'));
         assert.equal(await js('project?.id'), gitTask.project);
@@ -473,20 +494,28 @@ app.on('browser-window-created', (_, win) =>
         app.quit();
         return;
       }
-      if (legacyPeer) {
-        await js("if ($('acceptJobs')) $('acceptJobs').checked = true");
+      if (legacyPeer && await js("!!$('deviceName')")) {
+        await js("if ($('acceptJobs')) $('acceptJobs').checked = true; if ($('enableDeviceSync')) $('enableDeviceSync').click()");
+        await js("$('deviceName').value=" + JSON.stringify(role) + "; $('deviceUrl').value=" + JSON.stringify(process.env.QA_URL));
       } else {
-        assert.ok(await js("!$('enableDeviceSync')?.checked && api.machineDirectory().then(s=>!s.configured)"),
-          'a new account stays local until the user enables discovery');
-        await js("$('enableDeviceSync').click()");
-        assert.ok(await js("!$('customDirectory').open && !$('deviceUrl').value"), 'the bundled directory requires no URL entry');
+        assert.equal(await js("api.machineDirectory().then(s=>s.configured)"), false);
+        assert.equal(await js("$('saveDevice').textContent"), '连接设备目录');
+        await js("$('renameLocalDevice').click(); $('newTitle').value=" + JSON.stringify(role) + "; $('renameForm').requestSubmit()");
+        await wait('rename while disconnected', () => js("!$('renameDialog').open && $('settingsMachineName').textContent===" + JSON.stringify(role)));
+        assert.equal(await js("api.machineDirectory().then(s=>s.configured)"), false);
+        if (role === 'A') {
+          assert.equal(await js("$('deviceUrl').value"), '');
+          assert.equal(await js("$('deviceUrl').placeholder"), process.env.QA_URL);
+        } else {
+          if (!await js("api.deviceSettings().then(s=>s.defaultUrl)"))
+            assert.equal(await js("$('deviceUrl').validity.valueMissing"), true);
+          await js("$('deviceUrl').value=" + JSON.stringify(process.env.QA_URL + '/unavailable') + "; $('saveDevice').click()");
+          await wait('failed connection can be retried or disconnected', () => js("!$('saveDevice').disabled && $('saveDevice').textContent==='重试连接' && !$('disconnectDevice').hidden && !!$('deviceStatus').textContent"));
+          await js("$('deviceUrl').value=" + JSON.stringify(process.env.QA_URL) + "; $('deviceUrl').dispatchEvent(new Event('input'))");
+          assert.equal(await js("$('saveDevice').textContent"), '连接新地址');
+        }
       }
-      await js(
-        "$('deviceName').value=" +
-          JSON.stringify(role) +
-          (legacyPeer ? "; $('deviceUrl').value=" + JSON.stringify(process.env.QA_URL) : '') +
-          "; $('saveDevice').click()",
-      );
+      await js("$('saveDevice').click()");
       await wait('saved', () =>
         js("$('deviceStatus').textContent.includes('已连接设备目录')"),
       );
@@ -498,10 +527,11 @@ app.on('browser-window-created', (_, win) =>
         if (!process.env.TARSCASE_PEER_ASAR) {
           await wait('offline requested', () => fs.existsSync(file('request-offline')));
           const originalDevice = await js('api.machineDirectory().then(s => s.localId)');
-          await js("$('enableDeviceSync').click(); $('saveDevice').click()");
+          await js("$('disconnectDevice').click()");
           await wait('disconnected', () => js("$('deviceStatus').textContent.includes('仅本机')"));
           await wait('online requested', () => fs.existsSync(file('request-online')));
-          await js("$('enableDeviceSync').click(); $('customDirectory').open=true; $('deviceUrl').value=" +
+          assert.equal(await js("$('deviceUrl').value"), process.env.QA_URL);
+          await js("$('deviceUrl').value=" +
             JSON.stringify(process.env.QA_URL + '/') + "; $('saveDevice').click()");
           await wait('reconnected', () => js("$('deviceStatus').textContent.includes('已连接')"));
           assert.equal(await js('api.deviceSettings().then(s => s.customUrl)'), process.env.QA_URL);

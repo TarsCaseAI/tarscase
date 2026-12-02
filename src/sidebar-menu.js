@@ -93,13 +93,17 @@ const sidebarMenu = (() => {
   function renameTask(t) {
     edit('重命名会话', t.title, name => api.renameTask(t.id, name));
   }
-  function machine(device) {
-    return [['重命名机器', 'compose', () => edit('重命名机器', device?.name || $('machineName').textContent,
+  function renameMachine(device) {
+    edit('重命名机器', device?.name || $('machineName').textContent,
       async name => {
         await api.renameMachine(device?.id || null, name);
         if (device) await machineBrowser.refresh();
         else showMachineName(name);
-      }, { max: 100 })]];
+      }, { max: 100 });
+  }
+  $('renameLocalDevice').onclick = () => renameMachine();
+  function machine(device) {
+    return [['重命名机器', 'compose', () => renameMachine(device)]];
   }
   function projectItems(p) {
     const name = projectName(p);

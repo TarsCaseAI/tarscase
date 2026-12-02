@@ -105,6 +105,18 @@ const engineSettings = (() => {
     setDefault(initial.preferred);
     firstRun = initial.firstRun;
   }
+  function keyField(profile) {
+    const account = $('kimiAccount').value;
+    const hasKey = profile.hasKey && (profile.id !== 'kimi' || profile.account === account);
+    $('keyField').hidden = profile.id === 'codex';
+    $('engineKeyLabel').textContent = {
+      claude: 'Anthropic API Key',
+      deepseek: 'DeepSeek API Key',
+      kimi: account === 'coding' ? 'Kimi Code API Key' : 'Moonshot API Key',
+    }[profile.id] || 'API Key';
+    $('engineKey').placeholder = hasKey ? '已保存' : '';
+    $('removeEngineKey').hidden = !hasKey;
+  }
   function fields() {
     stopPolling();
     const p = profiles.find((p) => p.id === selected);
@@ -128,20 +140,15 @@ const engineSettings = (() => {
       p.program || (p.id === 'codex' ? 'codex.exe' : 'claude.exe');
     $('engineModel').value = p.model;
     $('engineKey').value = '';
-    $('engineKey').placeholder = p.hasKey ? '已保存，留空保留' : '';
-    $('clearEngineKey').checked = false;
-    $('clearKeyField').hidden = !p.hasKey;
-    $('keyField').hidden = p.id === 'codex';
+    keyField(p);
     $('engineHint').textContent = {
       codex: p.managed
         ? loginTask
           ? '此连接用于当前对话原来的 Codex 配置。'
           : 'Codex 随应用安装。新的连接用于之后创建的对话。'
         : '使用本机已登录的 Codex CLI。',
-      claude: '使用本机 Claude Code 登录，或填写 Anthropic API Key。',
-      deepseek: '填写 DeepSeek 开放平台的 API Key。',
-      kimi: '填写所选平台的 API Key。',
-    }[p.id];
+      claude: '也可使用本机 Claude Code 登录。',
+    }[p.id] || '';
     $('engineStatus').textContent = '';
   }
   async function open(id, taskId = null, origin = 'configure') {
@@ -175,9 +182,29 @@ const engineSettings = (() => {
     modelLabel();
   };
   $('kimiAccount').onchange = () => {
+    const profile = profiles.find(p => p.id === 'kimi');
     $('engineKey').value = '';
-    $('engineKey').placeholder = '';
-    $('engineModel').value = '';
+    $('engineModel').value = profile.account === $('kimiAccount').value ? profile.model : '';
+    keyField(profile);
+    $('engineStatus').textContent = '';
+  };
+  $('removeEngineKey').onclick = async () => {
+    if ($('saveEngine').disabled) return;
+    const id = selected;
+    $('saveEngine').disabled = $('removeEngineKey').disabled = true;
+    try {
+      const p = await api.removeEngineKey(id, id === 'kimi' ? $('kimiAccount').value : undefined);
+      profiles = profiles.map(item => item.id === id ? p : item);
+      modelLabel();
+      if (selected === id && $('engineSettings').open) {
+        keyField(p);
+        $('engineStatus').textContent = '已移除密钥。';
+      }
+    } catch (err) {
+      $('engineStatus').textContent = errorText(err);
+    } finally {
+      $('saveEngine').disabled = $('removeEngineKey').disabled = false;
+    }
   };
   $('configureEngine').onclick = () => action(() => open($('runEngine').value));
   $('browseEngine').onclick = async () => {
@@ -190,7 +217,8 @@ const engineSettings = (() => {
   };
   $('engineForm').onsubmit = async (e) => {
     e.preventDefault();
-    $('saveEngine').disabled = true;
+    if ($('saveEngine').disabled) return;
+    $('saveEngine').disabled = $('removeEngineKey').disabled = true;
     try {
       const id = selected;
       const makeDefault = purpose !== 'configure' || (!task && !loginTask);
@@ -199,7 +227,6 @@ const engineSettings = (() => {
         model: $('engineModel').value,
         key: $('engineKey').value.trim(),
         account: id === 'kimi' ? $('kimiAccount').value : undefined,
-        clearKey: $('clearEngineKey').checked,
         makeDefault,
       });
       profiles = profiles.map((item) => (item.id === id ? p : item));
@@ -220,7 +247,7 @@ const engineSettings = (() => {
     } catch (err) {
       $('engineStatus').textContent = errorText(err);
     } finally {
-      $('saveEngine').disabled = false;
+      $('saveEngine').disabled = $('removeEngineKey').disabled = false;
     }
   };
   $('engineSettings').onclose = () => {
@@ -250,6 +277,7 @@ const deviceSettings = (() => {
   const general = '00000000-0000-4000-8000-000000000000';
   const ordinary = { id: general, name: '普通对话', tasks: [] };
   let state = { devices: [] };
+  let savedAddress = '';
   const deliveries = new Map(), dismissed = new Set();
   function button(text, fn) {
     const b = document.createElement('button');
@@ -266,12 +294,24 @@ const deviceSettings = (() => {
     }
     return null;
   }
+  function directoryActions() {
+    const changed = $('deviceUrl').value.trim() !== savedAddress;
+    $('disconnectDevice').hidden = !state.configured;
+    $('saveDevice').hidden = state.configured && !changed && !state.error;
+    $('saveDevice').textContent = !state.configured ? '连接设备目录' : changed ? '连接新地址' : '重试连接';
+    $('syncDisclosure').hidden = $('saveDevice').hidden;
+  }
+  $('deviceUrl').oninput = () => {
+    $('deviceStatus').textContent = '';
+    directoryActions();
+  };
   function render(next) {
     state = next;
     if (landingDraft.submission && state.outbox?.some(row => row.id === landingDraft.submission && row.state === 'accepted'))
       clearSentLanding(landingDraft.submission);
     if (remoteView) resumeDelivery(remoteView);
     if (!$('machineSettings').open) return;
+    directoryActions();
     $('deviceList').replaceChildren(
       ...state.devices.map((device) => {
         const li = document.createElement('li');
@@ -344,24 +384,19 @@ const deviceSettings = (() => {
   async function open(fromAccount = false) {
     const info = await api.deviceSettings();
     if (fromAccount && !$('accountDialog').open) return;
-    $('enableDeviceSync').checked = !!info.url;
-    $('deviceUrl').value = info.customUrl;
-    $('customDirectory').open = !!$('deviceUrl').value;
-    $('directoryHint').textContent = info.defaultUrl
-      ? '留空使用默认目录 ' + info.defaultUrl : '此安装包使用自建目录，两台机器需填写同一地址。';
-    function syncFields() {
-      const enabled = $('enableDeviceSync').checked;
-      $('deviceUrl').disabled = !enabled;
-      $('deviceUrl').required = enabled && !info.defaultUrl;
-      if ($('deviceUrl').required) $('customDirectory').open = true;
-    }
-    $('enableDeviceSync').onchange = syncFields;
-    syncFields();
-    $('deviceName').value = info.name;
+    showMachineName(info.name);
+    savedAddress = info.customUrl;
+    $('deviceUrl').value = savedAddress;
+    $('deviceUrl').placeholder = info.defaultUrl || 'https://…';
+    $('deviceUrl').required = !info.defaultUrl;
+    $('connectionDetails').open = false;
     $('deviceStatus').textContent = '';
     $('machineSettings').showModal();
-    render(state);
+    render({ ...state, configured: !!info.url });
     await machineBrowser.refresh(true);
+    if (state.error) $('deviceStatus').textContent = state.error;
+  }
+  async function connectionReport() {
     const report = await api.capabilityReport();
     const features = {
       'history-check': '历史修复',
@@ -397,6 +432,9 @@ const deviceSettings = (() => {
       (supported.length ? ' · ' + supported.join('、') : '') +
       (engineReport.length ? ' · ' + engineReport.join(' · ') : '');
   }
+  $('connectionDetails').ontoggle = () => {
+    if ($('connectionDetails').open) connectionReport().catch(showError);
+  };
   $('storageUsage').onclick = () =>
     action(async () => {
       const sizes = await api.storageUsage(),
@@ -424,19 +462,18 @@ const deviceSettings = (() => {
       null, ['管理机器', 'device', open],
     ]);
   };
-  $('machineForm').onsubmit = async (event) => {
-    event.preventDefault();
-    $('saveDevice').disabled = true;
-    $('deviceStatus').textContent = '正在保存…';
+  async function saveConnection(enabled) {
+    if ($('saveDevice').disabled || (enabled && $('saveDevice').hidden)) return;
+    $('saveDevice').disabled = $('disconnectDevice').disabled = $('deviceUrl').disabled = true;
+    $('deviceStatus').textContent = enabled ? '正在连接…' : '正在断开连接…';
     try {
-      const settings = await api.saveDevice({
-        name: $('deviceName').value,
-        url: $('deviceUrl').value,
-        enabled: $('enableDeviceSync').checked,
-      });
+      const settings = await api.saveDevice({ url: $('deviceUrl').value, enabled });
+      savedAddress = settings.customUrl;
+      $('deviceUrl').value = savedAddress;
       machineBrowser.reset();
       await listTasks(task?.id || null);
       await machineBrowser.refresh(true);
+      if ($('connectionDetails').open) connectionReport().catch(showError);
       $('deviceStatus').textContent = settings.url
         ? '已连接设备目录。'
         : '已切换为仅本机使用。';
@@ -444,10 +481,22 @@ const deviceSettings = (() => {
       machineBrowser.reset();
       await machineBrowser.refresh();
       $('deviceStatus').textContent = errorText(e);
+      if (state.configured) {
+        const settings = await api.deviceSettings().catch(() => null);
+        if (settings) {
+          savedAddress = settings.customUrl;
+          directoryActions();
+        }
+      }
     } finally {
-      $('saveDevice').disabled = false;
+      $('saveDevice').disabled = $('disconnectDevice').disabled = $('deviceUrl').disabled = false;
     }
+  }
+  $('machineForm').onsubmit = event => {
+    event.preventDefault();
+    saveConnection(true);
   };
+  $('disconnectDevice').onclick = () => saveConnection(false);
   function openRemote(device, group) {
     $('machineSettings').close();
     $('accountDialog').close();

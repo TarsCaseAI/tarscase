@@ -1287,22 +1287,16 @@ select option {
 #codexCode {
   user-select: all;
 }
-.settings-dialog label {
+#settingsMachineName {
+  overflow-wrap: anywhere;
+}
+.settings-dialog label,
+#keyField {
   display: grid;
   gap: 5px;
 }
-.settings-dialog .check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.settings-dialog .check input {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-}
-.settings-dialog label > :is(input, select, textarea) {
+.settings-dialog label > :is(input, select, textarea),
+#engineKey {
   margin: 0;
 }
 .settings-dialog form > p {
@@ -1310,7 +1304,10 @@ select option {
   color: var(--muted);
   font-size: 12px;
 }
-.settings-dialog input:not([type='checkbox']),
+#engineHint:empty {
+  display: none;
+}
+.settings-dialog input,
 .settings-dialog select,
 .settings-dialog textarea {
   color: var(--text);

@@ -130,6 +130,16 @@ function saveProfile(store, vault, id, input) {
   if (id === 'codex') store.setSetting('codex', file);
   return profile(store, id);
 }
+function removeKey(store, id, account) {
+  const current = saved(store, id);
+  if (id === 'kimi' && (current.account || 'coding') !== account)
+    throw Error('账号类型已更改，请重新打开引擎设置。');
+  if (current.key) {
+    delete current.key;
+    store.setSetting('engine.' + id, JSON.stringify(current));
+  }
+  return profile(store, id);
+}
 function initialEngine(store) {
   const preferred = store.getSetting('engine.preferred');
   if (kinds.includes(preferred)) return { preferred, firstRun: false };
@@ -354,6 +364,7 @@ module.exports = {
   engineId,
   profile,
   saveProfile,
+  removeKey,
   initialEngine,
   checkDefault,
   command,

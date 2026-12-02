@@ -35,6 +35,7 @@ let archivedOnly = false;
 const projectName = project => project.name || basename(project.folder);
 function showMachineName(name) {
   $('machineName').textContent = name;
+  $('settingsMachineName').textContent = name;
   $('composerMachine').textContent = remoteView?.name || name;
   $('composerDevice').title = $('composerMachine').textContent + ' · 选择机器';
 }
@@ -839,8 +840,7 @@ $('prompt').onkeydown = (e) => {
 
 $('stop').onclick = () =>
   action(async () => {
-    if (confirm('停止这次运行？工作树中的改动将保留。'))
-      await api.stop(task.id);
+    await api.stop(task.id);
     await refreshOutput();
   });
 $('folder').onclick = () => action(() => api.folder(task.id));

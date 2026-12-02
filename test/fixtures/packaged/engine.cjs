@@ -1,7 +1,12 @@
 const fs = require('node:fs'),
   path = require('node:path');
 const file = (n) => path.join(process.env.QA_ROOT, n);
-function reply() {
+function reply(input) {
+  if (input.includes('QA wait for stop')) {
+    fs.writeFileSync(file('running-for-stop'), '1');
+    setTimeout(() => process.exit(1), 30000);
+    return;
+  }
   if (process.env.QA_ROLE === 'A')
     fs.appendFileSync(file('local-effects'), '1');
   else {
@@ -17,6 +22,5 @@ if (process.argv.includes('--permission-prompt-tool')) {
     .createInterface({ input: process.stdin })
     .once('line', reply);
 } else {
-  fs.readFileSync(0, 'utf8');
-  reply();
+  reply(fs.readFileSync(0, 'utf8'));
 }

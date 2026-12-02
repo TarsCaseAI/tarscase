@@ -61,6 +61,13 @@ test('engine settings and credentials stay in the account on the executing machi
   assert.equal(engines.profile(a, 'kimi').ready, false);
   engines.saveProfile(a, vault, 'kimi', { account: 'moonshot', key: 'test-api-key' });
   assert.equal(engines.command(a, vault, 'kimi').baseUrl, 'https://api.moonshot.cn/v1');
+  engines.saveProfile(a, vault, 'kimi', { model: 'kimi-test' });
+  assert.throws(() => engines.removeKey(a, 'kimi', 'coding'), /账号类型/);
+  assert.ok(engines.profile(a, 'kimi').hasKey);
+  const withoutKey = engines.removeKey(a, 'kimi', 'moonshot');
+  assert.equal(withoutKey.hasKey, false);
+  assert.equal(withoutKey.account, 'moonshot');
+  assert.equal(withoutKey.model, 'kimi-test');
 });
 
 test('another device of the same account starts and continues a task on its owner using the chosen engine exactly once', async (t) => {
