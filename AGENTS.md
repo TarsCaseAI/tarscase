@@ -2,11 +2,15 @@
 
 编写、修改或审查代码时，参考个人技能 `ub-mode`。修改范围、测试方式及提交和推送授权以用户当前要求和本仓库约定为准。
 
+## 功能范围
+
+只开发 Lody 或 Orca 至少一方已经交付的功能，以对应的上游实现为依据。
+
 ## 源码参考顺序
 
 1. **主要参考 Lody**。设计或调整功能时，先阅读 Lody 中对应的实现和测试。[LodyAI/Lody](https://github.com/LodyAI/Lody)
-   新功能优先从 Lody 已交付的能力中挑选，重点是多机器开发和 Git。符合本项目需要的，直接采用已验证的交互和实现，适配现有客户端与设备目录。缺少上游实现依据的想法默认暂缓。
-2. **其次参考 Orca**。需要补充实现细节或比较不同做法时，再查阅 Orca 的对应模块。[stablyai/orca](https://github.com/stablyai/orca)
+   新功能优先从 Lody 已交付的能力中挑选，重点是多机器开发和 Git。符合本项目需要的，直接采用已验证的交互和实现，适配现有客户端与设备目录。
+2. **其次参考 Orca**。Lody 未覆盖某项功能，或需要补充实现细节、比较不同做法时，再查阅 Orca 的对应模块。[stablyai/orca](https://github.com/stablyai/orca)
 
 右侧 Git 面板以 Orca 的变更分组、暂存操作和提交历史为参考。[Orca 源码](https://github.com/stablyai/orca/tree/33751fd037a7df75974c99f4668d27ea51c11bdc/src/renderer/src/components/right-sidebar/source-control)
 
