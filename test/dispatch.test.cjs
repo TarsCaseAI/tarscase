@@ -11,6 +11,20 @@ const { createDirectory } = require('../server/directory.cjs');
 const engines = require('../src/engines.cjs');
 const { execFileSync } = require('node:child_process');
 
+test('changing a DeepSeek endpoint requires its own key and preserves the previous working profile', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-provider-'));
+  const store = new Workspace(root), vault = { seal: key => key };
+  t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  engines.saveProfile(store, vault, 'deepseek', { key: 'official', model: 'existing' });
+  const baseUrl = 'https://relay.example/v1';
+  assert.throws(() => engines.saveProfile(store, vault, 'deepseek', { baseUrl }), /API Key/);
+  assert.equal(engines.profile(store, 'deepseek').model, 'existing');
+  const updated = engines.saveProfile(store, vault, 'deepseek', { baseUrl: baseUrl + '/', key: 'relay' });
+  assert.equal(updated.baseUrl, baseUrl);
+  assert.equal(updated.model, '');
+  assert.throws(() => engines.saveProfile(store, vault, 'deepseek', { baseUrl: '', key: '' }), /API Key/);
+});
+
 test('engine settings and credentials stay in the account on the executing machine', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarscase-engines-'));
   const a = new Workspace(path.join(root, 'a')),

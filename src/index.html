@@ -636,6 +636,7 @@
         <span>本机名称 <strong id="settingsMachineName"></strong></span>
         <button id="renameLocalDevice" type="button" class="link">重命名</button>
       </div>
+      <button id="machineEngines" type="button">配置本机引擎</button>
       <p id="deviceStatus" role="status"></p>
       <ul id="deviceList" aria-label="我的设备"></ul>
       <div id="remoteOutbox" aria-label="最近的远程请求"></div>
@@ -668,12 +669,18 @@
         </div>
         <section id="codexConnect" hidden>
           <p id="codexConnectionStatus" role="status"></p>
-          <div class="codex-actions">
+          <button id="newCodexConnection" type="button" hidden>添加新连接</button>
+          <label id="codexMethodField">连接方式<select id="codexMethod"><option value="chatgpt">ChatGPT</option><option value="key">自定义 API</option></select></label>
+          <div id="codexChatActions" class="codex-actions">
             <button type="button" id="connectChatGPT">连接 ChatGPT</button>
             <button type="button" id="connectLocal">使用本机已有登录</button>
           </div>
-          <label>OpenAI API Key<input type="password" id="codexKey" autocomplete="new-password" maxlength="4096" /></label>
-          <button type="button" id="connectKey">使用 API Key</button>
+          <div id="codexApiFields" hidden>
+            <label>API 地址<input type="url" id="codexBaseUrl" value="https://api.openai.com/v1" /></label>
+            <button id="codexNext" type="button">下一步</button>
+            <label id="codexKeyField" hidden>API Key<input type="password" id="codexKey" autocomplete="new-password" maxlength="4096" /></label>
+            <button type="button" id="connectKey" hidden>验证并连接</button>
+          </div>
           <div id="codexVerification" hidden>
             <p>在 OpenAI 验证页面输入设备码 <strong id="codexCode"></strong></p>
             <button type="button" id="visitCodex">打开验证页面</button>
@@ -685,18 +692,24 @@
             id="engineFile"
             placeholder="自动查找本机程序" /></label
         ><button id="browseEngine" type="button">选择程序…</button>
-        <label
-          >模型名称<input
-            id="engineModel"
-            maxlength="120"
-            placeholder="使用默认模型"
-        /></label>
-        <label id="kimiAccountField" hidden>账号类型
-          <select id="kimiAccount">
-            <option value="coding">Kimi Code</option>
-            <option value="moonshot">Moonshot 开放平台（中国）</option>
-          </select>
+        <label id="claudeMethodField" hidden>连接方式
+          <select id="claudeMethod"><option value="login">Claude 订阅</option><option value="key">Anthropic API Key</option></select>
         </label>
+        <label id="deepseekServiceField" hidden>服务
+          <select id="deepseekService"><option value="official">DeepSeek 官方</option><option value="custom">自定义端点</option></select>
+        </label>
+        <label id="deepseekEndpointField" hidden>API 地址<input id="deepseekEndpoint" type="url" /></label>
+        <section id="providerAuth" hidden>
+          <button type="button" id="startProviderLogin"></button>
+          <p id="providerLoginStatus" role="status"></p>
+          <strong id="providerDeviceCode"></strong>
+          <button id="openProviderLogin" type="button" hidden>打开授权页面</button>
+          <div id="providerCodeField" hidden>
+            <label>浏览器返回的授权码<input id="providerCode" autocomplete="off" /></label>
+            <button type="button" id="submitProviderCode">提交授权码</button>
+          </div>
+          <button type="button" id="cancelProviderLogin" hidden>取消登录</button>
+        </section>
         <div id="keyField">
           <div class="account-heading">
             <label id="engineKeyLabel" for="engineKey">API Key</label>

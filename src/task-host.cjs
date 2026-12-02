@@ -16,6 +16,7 @@ const {
 const engines = require('./engines.cjs');
 const { CodexLogin, verificationUrl } = require('./codex-login.cjs');
 const codexLogin = new CodexLogin();
+const providerLogin = new (require('./provider-login.cjs').ProviderLogin)();
 const { modelCatalog } = require('./acp-client.cjs');
 const { codexUsage } = require('./model-catalog.cjs');
 const { randomBytes, createHash } = require('node:crypto');
@@ -153,6 +154,7 @@ function startDesktop(target) {
     desktop = null;
     accounts.cancel();
     codexLogin.cancelAll();
+    providerLogin.cancelAll();
     spaces.detachDesktop();
     machines?.sync().catch(() => {});
     quitWhenIdle();
@@ -269,6 +271,7 @@ else {
     bindAccount('signIn', (provider) => accounts.login(provider));
     bindAccount('signOut', () => {
       codexLogin.cancelAll();
+      providerLogin.cancelAll();
       return accounts.logout();
     });
     bindAccount('cancelSignIn', () => accounts.cancel());
@@ -437,11 +440,24 @@ else {
     bind('codexConnection', ({ store }, taskId) =>
       codexLogin.status(store, taskId),
     );
-    bind('connectCodex', ({ store }, taskId, method, key) =>
-      codexLogin.start(store, taskId, method, key),
+    bind('connectCodex', ({ store }, taskId, method, key, baseUrl) =>
+      codexLogin.start(store, taskId, method, key, baseUrl, vault),
     );
     bind('cancelCodexConnection', ({ store }) => codexLogin.cancel(store));
     bind('openCodexVerification', () => shell.openExternal(verificationUrl));
+    bind('providerLogin', async ({ store }, id, action, value) => {
+      if (action === 'start') return providerLogin.start(store, id, value);
+      if (action === 'code') return providerLogin.submit(store, value);
+      if (action === 'cancel') return providerLogin.cancel(store);
+      const view = providerLogin.status(store, id);
+      if (action === 'open' && view.url) return shell.openExternal(view.url);
+      if (id === 'claude' && (action === 'ready' || (action === 'status' && !view.state))) {
+        const profile = engines.profile(store, id);
+        const ready = await engines.claudeSignedIn(profile.program, profile.auth === 'login');
+        return { state: ready ? 'connected' : 'idle', message: ready ? '已使用本机 Claude Code 登录。' : '' };
+      }
+      return view;
+    });
     bind('modelPreview', ({ store }, engine, taskId) => engines.modelPreview(store, engine, taskId));
     bind('codexUsage', ({ store }, taskId) => {
       const task = taskId ? store.task(taskId) : null;
@@ -463,7 +479,10 @@ else {
       );
     });
     bind('saveEngine', async ({ store }, id, input) => {
-      if (input.makeDefault) await engines.checkDefault(store, id, input);
+      if (id === 'deepseek' && input.baseUrl !== undefined) {
+        await engines.verifyDeepSeek(store, input);
+      }
+      if (input.makeDefault || (id === 'claude' && input.auth)) await engines.checkDefault(store, id, input);
       if (
         input.makeDefault &&
         id === 'codex' &&
@@ -737,6 +756,7 @@ else {
     clearTimeout(idleTimer);
     accounts?.cancel();
     codexLogin.cancelAll();
+    providerLogin.cancelAll();
     machines?.disconnect();
   });
   app.on('will-quit', () => {

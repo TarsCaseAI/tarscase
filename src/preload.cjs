@@ -39,6 +39,7 @@ const channels = [
   'connectCodex',
   'cancelCodexConnection',
   'openCodexVerification',
+  'providerLogin',
   'modelCatalog',
   'modelPreview',
   'codexUsage',

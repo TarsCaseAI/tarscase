@@ -4,6 +4,8 @@ const { spawn, execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { stripVTControlCharacters } = require('node:util');
 const managed = require('./managed-codex.cjs');
+const { apiEndpoint } = require('./native-agents.cjs');
+const { endpointCatalog } = require('./model-catalog.cjs');
 
 const verificationUrl = 'https://auth.openai.com/codex/device';
 function binding(store, taskId) {
@@ -48,10 +50,12 @@ class CodexLogin {
     )
       return { ...attempt.view, local: !binding(store, taskId) };
     const id = binding(store, taskId);
-    const method = await loginStatus(managed.profileHome(store, id));
+    const custom = managed.customProfile(store, id);
+    const method = custom ? 'API Key' : await loginStatus(managed.profileHome(store, id));
     return {
       method,
       local: !id,
+      ...(custom && { baseUrl: custom.baseUrl }),
       ...(attempt?.taskId === (taskId || null) && attempt.view),
     };
   }
@@ -66,7 +70,7 @@ class CodexLogin {
   cancelAll() {
     for (const store of this.attempts.keys()) this.cancel(store);
   }
-  async start(store, taskId, method, key) {
+  async start(store, taskId, method, key, endpoint, vault) {
     if (!['local', 'chatgpt', 'key'].includes(method))
       throw Error('请选择连接方式。');
     if (
@@ -76,6 +80,14 @@ class CodexLogin {
       throw Error('请输入有效的 OpenAI API Key。');
     if (method === 'local' && taskId)
       throw Error('已有对话使用原来的 Codex 账号。');
+    const address = method === 'key' && endpoint ? apiEndpoint(endpoint) : '';
+    // The official provider supplies Codex's native model and effort catalog.
+    const baseUrl = address === 'https://api.openai.com/v1' ? '' : address;
+    const previousId = taskId && binding(store, taskId);
+    const previousApi = managed.customProfile(store, previousId);
+    if (taskId && (baseUrl || previousApi)) {
+      if (!previousApi || previousApi.baseUrl !== baseUrl) throw Error('当前对话已绑定原来的服务地址，请为新对话添加连接。');
+    }
     this.cancel(store);
     const attempt = { taskId: taskId || null, view: { state: 'pending' } };
     this.attempts.set(store, attempt);
@@ -93,6 +105,21 @@ class CodexLogin {
     const id = taskId ? binding(store, taskId) : randomUUID();
     const home = managed.profileHome(store, id);
     try {
+      if (baseUrl) {
+        attempt.abort = new AbortController();
+        const catalog = await endpointCatalog({ engine: 'codex', baseUrl, key },
+          AbortSignal.any([attempt.abort.signal, AbortSignal.timeout(12000)]));
+        if (!catalog.model) throw Error('服务没有返回可用模型。');
+        if (this.attempts.get(store) !== attempt) throw Error('连接已取消。');
+        fs.mkdirSync(home, { recursive: true });
+        const record = JSON.stringify({ baseUrl, model: catalog.model, key: vault.seal(key) });
+        const tmp = path.join(home, randomUUID() + '.tmp');
+        fs.writeFileSync(tmp, record, { flag: 'wx', mode: 0o600 });
+        fs.renameSync(tmp, path.join(home, 'provider.json'));
+        if (!taskId) store.setSetting('codex.activeProfile', id);
+        this.attempts.delete(store);
+        return this.status(store, taskId);
+      }
       if (method === 'key') {
         attempt.abort = new AbortController();
         const response = await fetch('https://api.openai.com/v1/models', {

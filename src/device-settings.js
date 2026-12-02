@@ -11,8 +11,10 @@ const engineSettings = (() => {
   let loginTask = null,
     generation = 0,
     poll;
+  let codexView = {}, addingConnection = false, providerRequest = 0;
   const editorLabels = {
     configure: { title: '本机引擎配置', save: '保存引擎' },
+    machine: { title: '本机引擎配置', save: '保存引擎' },
     firstRun: { title: '选择并配置模型', save: '保存并返回对话' },
     default: { title: '新对话默认引擎', save: '设为默认引擎' },
   };
@@ -22,6 +24,7 @@ const engineSettings = (() => {
   }
   function connection(view, version) {
     if (generation !== version) return;
+    codexView = view;
     const pending = view.state === 'pending';
     $('codexConnectionStatus').textContent =
       view.message ||
@@ -37,6 +40,16 @@ const engineSettings = (() => {
       $('engineHint').textContent =
         '此对话沿用本机 Codex 登录。重新连接会更新本机 Codex 的凭据。';
     $('codexVerification').hidden = !view.code;
+    const editing = addingConnection || !view.method;
+    $('newCodexConnection').textContent = loginTask ? '重新验证此连接' : '添加新连接';
+    $('newCodexConnection').hidden = editing || pending;
+    if (loginTask && view.method) $('codexMethod').value = view.method === 'API Key' ? 'key' : 'chatgpt';
+    if (loginTask && view.baseUrl) $('codexBaseUrl').value = view.baseUrl;
+    $('codexBaseUrl').readOnly = !!loginTask;
+    $('codexMethodField').hidden = !editing || !!loginTask || pending;
+    $('codexChatActions').hidden = !editing || pending || $('codexMethod').value !== 'chatgpt';
+    $('codexApiFields').hidden = !editing || pending || $('codexMethod').value !== 'key';
+    $('codexBaseUrl').disabled = $('codexApiFields').hidden;
     $('cancelCodex').hidden = !pending;
     for (const id of [
       'connectChatGPT',
@@ -49,7 +62,10 @@ const engineSettings = (() => {
   }
   async function refreshConnection(version) {
     try {
-      connection(await api.codexConnection(loginTask), version);
+      const view = await api.codexConnection(loginTask);
+      if (generation !== version) return;
+      if (view.method && !view.state && codexView.state === 'pending') addingConnection = false;
+      connection(view, version);
     } catch (err) {
       connection({ message: errorText(err) }, version);
     }
@@ -57,26 +73,45 @@ const engineSettings = (() => {
   async function connect(method) {
     stopPolling();
     const version = generation;
+    const previous = codexView;
     const key = $('codexKey').value.trim();
+    const baseUrl = method === 'key' && (!loginTask || codexView.baseUrl) ? $('codexBaseUrl').value.trim() : undefined;
     $('codexKey').value = '';
-    connection({ state: 'pending' }, version);
+    connection({ ...previous, state: 'pending', message: '' }, version);
     clearTimeout(poll);
     try {
-      connection(
-        await api.connectCodex(
-          loginTask,
-          method,
-          method === 'key' ? key : undefined,
-        ),
-        version,
-      );
+      const view = await api.connectCodex(loginTask, method, method === 'key' ? key : undefined, baseUrl);
+      if (generation !== version) return;
+      if (view.method && !view.state) addingConnection = false;
+      connection(view, version);
     } catch (err) {
-      connection({ message: errorText(err) }, version);
+      connection({ ...previous, state: 'failed', message: errorText(err) }, version);
     }
   }
   $('connectChatGPT').onclick = () => connect('chatgpt');
   $('connectLocal').onclick = () => connect('local');
   $('connectKey').onclick = () => connect('key');
+  function resetCodexKey() {
+    $('codexKey').value = '';
+    $('codexKeyField').hidden = $('connectKey').hidden = true;
+    $('codexNext').hidden = false;
+  }
+  $('codexBaseUrl').oninput = resetCodexKey;
+  for (const [field, button] of [['codexBaseUrl', 'codexNext'], ['codexKey', 'connectKey'], ['providerCode', 'submitProviderCode']]) {
+    $(field).onkeydown = event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      $(button).click();
+    };
+  }
+  $('codexNext').onclick = () => {
+    if (!$('codexBaseUrl').value || !$('codexBaseUrl').reportValidity()) return;
+    $('codexNext').hidden = true;
+    $('codexKeyField').hidden = $('connectKey').hidden = false;
+    $('codexKey').focus();
+  };
+  $('newCodexConnection').onclick = () => { addingConnection = true; connection(codexView, generation); };
+  $('codexMethod').onchange = () => { resetCodexKey(); connection(codexView, generation); };
   $('visitCodex').onclick = () => action(() => api.openCodexVerification());
   $('cancelCodex').onclick = () =>
     action(async () => {
@@ -106,17 +141,67 @@ const engineSettings = (() => {
     firstRun = initial.firstRun;
   }
   function keyField(profile) {
-    const account = $('kimiAccount').value;
-    const hasKey = profile.hasKey && (profile.id !== 'kimi' || profile.account === account);
-    $('keyField').hidden = profile.id === 'codex';
+    const deepseek = profile.id === 'deepseek';
+    const custom = deepseek && $('deepseekService').value === 'custom';
+    $('deepseekEndpointField').hidden = !custom;
+    $('deepseekEndpoint').disabled = !custom;
+    const sameEndpoint = !deepseek || (custom ? $('deepseekEndpoint').value.trim().replace(/\/+$/, '') === profile.baseUrl && !!profile.baseUrl : !profile.baseUrl);
+    const hasKey = profile.hasKey && sameEndpoint;
+    $('keyField').hidden = profile.id === 'codex' || (profile.id === 'claude' && $('claudeMethod').value === 'login') ||
+      (profile.id === 'kimi' && !profile.hasKey);
+    $('providerAuth').hidden = !(profile.id === 'kimi' || (profile.id === 'claude' && $('claudeMethod').value === 'login'));
     $('engineKeyLabel').textContent = {
       claude: 'Anthropic API Key',
       deepseek: 'DeepSeek API Key',
-      kimi: account === 'coding' ? 'Kimi Code API Key' : 'Moonshot API Key',
+      kimi: profile.account === 'coding' ? 'Kimi Code API Key' : 'Moonshot API Key',
     }[profile.id] || 'API Key';
     $('engineKey').placeholder = hasKey ? '已保存' : '';
     $('removeEngineKey').hidden = !hasKey;
   }
+  async function providerAction(action, value) {
+    const version = generation, request = ++providerRequest, id = selected;
+    const current = () => generation === version && providerRequest === request;
+    clearTimeout(poll);
+    try {
+      let view = await api.providerLogin(id, action, value);
+      if (!current()) return;
+      view ||= await api.providerLogin(id, 'status');
+      if (!current()) return;
+      const pending = view.state === 'pending';
+      const signedIn = view.state === 'connected' || (id === 'kimi' && profiles.find(p => p.id === id)?.auth === 'login');
+      $('startProviderLogin').textContent = (signedIn ? '重新登录 ' : '登录 ') + (id === 'kimi' ? 'Kimi Code' : 'Claude 订阅');
+      $('providerLoginStatus').textContent = view.message || (pending ? '等待浏览器授权…' :
+        signedIn ? '已登录。' : '');
+      $('providerDeviceCode').textContent = view.code || '';
+      $('openProviderLogin').hidden = !view.url;
+      $('providerCodeField').hidden = !(pending && id === 'claude' && view.url);
+      $('cancelProviderLogin').hidden = !pending;
+      $('startProviderLogin').disabled = pending;
+      if (pending) poll = setTimeout(() => providerAction('status'), 1000);
+      if (id === 'kimi' && view.state === 'connected') {
+        const available = await api.engineProfiles();
+        if (!current()) return;
+        profiles = available;
+        keyField(profiles.find(p => p.id === id));
+        modelLabel();
+      }
+    } catch (e) { if (current()) $('providerLoginStatus').textContent = errorText(e); }
+  }
+  $('startProviderLogin').onclick = () => providerAction('start', $('engineFile').value.trim());
+  $('cancelProviderLogin').onclick = () => providerAction('cancel');
+  $('openProviderLogin').onclick = () => providerAction('open');
+  $('submitProviderCode').onclick = () => {
+    const code = $('providerCode').value.trim();
+    $('providerCode').value = '';
+    providerAction('code', code);
+  };
+  function methodChanged() {
+    $('engineKey').value = '';
+    keyField(profiles.find(p => p.id === selected));
+  }
+  $('claudeMethod').onchange = methodChanged;
+  $('deepseekService').onchange = methodChanged;
+  $('deepseekEndpoint').oninput = methodChanged;
   function fields() {
     stopPolling();
     const p = profiles.find((p) => p.id === selected);
@@ -126,9 +211,22 @@ const engineSettings = (() => {
         String(button.dataset.engine === selected),
       );
     $('codexConnect').hidden = !p.managed;
+    $('codexBaseUrl').disabled = !p.managed;
     $('engineFileField').hidden = $('browseEngine').hidden = !!(p.managed || p.bundled);
-    $('kimiAccountField').hidden = p.id !== 'kimi';
-    $('kimiAccount').value = p.account || 'coding';
+    $('claudeMethodField').hidden = p.id !== 'claude';
+    $('claudeMethod').value = p.hasKey ? 'key' : 'login';
+    $('deepseekServiceField').hidden = p.id !== 'deepseek';
+    $('deepseekService').value = p.baseUrl ? 'custom' : 'official';
+    $('deepseekEndpoint').value = p.baseUrl || '';
+    $('startProviderLogin').textContent = selected === 'kimi' ? '登录 Kimi Code' : '登录 Claude 订阅';
+    $('startProviderLogin').disabled = false;
+    $('providerCode').value = $('providerDeviceCode').textContent = $('providerLoginStatus').textContent = '';
+    $('providerCodeField').hidden = $('cancelProviderLogin').hidden = $('openProviderLogin').hidden = true;
+    if (['claude', 'kimi'].includes(selected)) providerAction('status');
+    addingConnection = false;
+    $('codexMethod').value = 'chatgpt';
+    $('codexBaseUrl').value = 'https://api.openai.com/v1';
+    resetCodexKey();
     $('connectLocal').hidden = !!loginTask;
     $('codexKey').value = '';
     if (p.managed) {
@@ -138,7 +236,6 @@ const engineSettings = (() => {
     $('engineFile').value = p.file;
     $('engineFile').placeholder =
       p.program || (p.id === 'codex' ? 'codex.exe' : 'claude.exe');
-    $('engineModel').value = p.model;
     $('engineKey').value = '';
     keyField(p);
     $('engineHint').textContent = {
@@ -147,7 +244,6 @@ const engineSettings = (() => {
           ? '此连接用于当前对话原来的 Codex 配置。'
           : 'Codex 随应用安装。新的连接用于之后创建的对话。'
         : '使用本机已登录的 Codex CLI。',
-      claude: '也可使用本机 Claude Code 登录。',
     }[p.id] || '';
     $('engineStatus').textContent = '';
   }
@@ -181,19 +277,12 @@ const engineSettings = (() => {
     else draftEngine = $('runEngine').value;
     modelLabel();
   };
-  $('kimiAccount').onchange = () => {
-    const profile = profiles.find(p => p.id === 'kimi');
-    $('engineKey').value = '';
-    $('engineModel').value = profile.account === $('kimiAccount').value ? profile.model : '';
-    keyField(profile);
-    $('engineStatus').textContent = '';
-  };
   $('removeEngineKey').onclick = async () => {
     if ($('saveEngine').disabled) return;
     const id = selected;
     $('saveEngine').disabled = $('removeEngineKey').disabled = true;
     try {
-      const p = await api.removeEngineKey(id, id === 'kimi' ? $('kimiAccount').value : undefined);
+      const p = await api.removeEngineKey(id, profiles.find(p => p.id === id)?.account);
       profiles = profiles.map(item => item.id === id ? p : item);
       modelLabel();
       if (selected === id && $('engineSettings').open) {
@@ -207,6 +296,7 @@ const engineSettings = (() => {
     }
   };
   $('configureEngine').onclick = () => action(() => open($('runEngine').value));
+  $('machineEngines').onclick = () => action(() => open(defaultEngine, null, 'machine'));
   $('browseEngine').onclick = async () => {
     try {
       const file = await api.chooseEngineFile();
@@ -221,12 +311,15 @@ const engineSettings = (() => {
     $('saveEngine').disabled = $('removeEngineKey').disabled = true;
     try {
       const id = selected;
-      const makeDefault = purpose !== 'configure' || (!task && !loginTask);
+      const custom = id === 'deepseek' && $('deepseekService').value === 'custom';
+      if (custom && !$('deepseekEndpoint').value.trim()) throw Error('请输入自定义端点地址。');
+      const makeDefault = purpose === 'default' || purpose === 'firstRun' || (purpose === 'configure' && !task && !loginTask);
       const p = await api.saveEngine(id, {
         file: $('engineFile').value,
-        model: $('engineModel').value,
-        key: $('engineKey').value.trim(),
-        account: id === 'kimi' ? $('kimiAccount').value : undefined,
+        key: $('keyField').hidden ? '' : $('engineKey').value.trim(),
+        clearKey: id === 'claude' && $('claudeMethod').value === 'login',
+        auth: id === 'claude' ? $('claudeMethod').value : undefined,
+        baseUrl: id === 'deepseek' ? (custom ? $('deepseekEndpoint').value.trim() : '') : undefined,
         makeDefault,
       });
       profiles = profiles.map((item) => (item.id === id ? p : item));
@@ -242,7 +335,7 @@ const engineSettings = (() => {
         ? makeDefault
           ? '已保存为新对话的默认引擎。'
           : '已保存，可使用此引擎。'
-        : p.bundled ? '请填写 API Key。' : '已保存，请补全程序或 API Key。';
+        : id === 'kimi' ? '请先登录 Kimi Code。' : '请先完成引擎连接。';
       if (purpose === 'firstRun' && p.ready) $('engineSettings').close();
     } catch (err) {
       $('engineStatus').textContent = errorText(err);
@@ -264,6 +357,8 @@ const engineSettings = (() => {
     preferred: () => draftEngine || defaultEngine,
     ready: async (id, taskId) => {
       const profile = (await api.engineProfiles()).find((p) => p.id === id);
+      if (profile?.ready && id === 'claude' && !profile.hasKey)
+        return (await api.providerLogin(id, 'ready')).state === 'connected';
       return (
         profile?.ready &&
         (!profile.managed || !!(await api.codexConnection(taskId)).method)

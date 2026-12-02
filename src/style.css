@@ -1243,7 +1243,7 @@ select option {
   display: grid;
   gap: 10px;
 }
-#codexConnect {
+#codexConnect, #codexApiFields, #providerAuth, #providerCodeField {
   display: grid;
   gap: 8px;
 }
@@ -1258,7 +1258,7 @@ select option {
   border-color: currentColor;
   font-weight: 600;
 }
-#codexConnect p {
+#codexConnect p, #providerLoginStatus {
   margin: 0;
 }
 .codex-actions {
@@ -1266,7 +1266,7 @@ select option {
   flex-wrap: wrap;
   gap: 6px;
 }
-#codexCode {
+#codexCode, #providerDeviceCode {
   user-select: all;
 }
 #settingsMachineName {

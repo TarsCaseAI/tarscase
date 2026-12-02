@@ -12,6 +12,59 @@ const { Workspace } = require(path.join(src, 'workspace.cjs'));
 const { Runner } = require(path.join(src, 'runner.cjs'));
 const engines = require(path.join(src, 'engines.cjs'));
 
+test('a custom Codex connection uses the selected endpoint and keeps existing chat bindings', { skip: process.platform !== 'win32' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-codex-api-'));
+  const store = new Workspace(root), login = new (require(path.join(src, 'codex-login.cjs')).CodexLogin)();
+  const vault = { seal: () => 'sealed-key', open: () => 'fixture-key' };
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ data: [{ id: 'fixture-first' }, { id: 'fixture-second' }] }));
+    }
+    if (req.url !== '/v1/responses') { res.writeHead(404); return res.end(); }
+    const parts = [];
+    for await (const chunk of req) parts.push(chunk);
+    const body = JSON.parse(Buffer.concat(parts));
+    calls.push({ model: body.model, auth: req.headers.authorization });
+    const id = 'resp_fixture';
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (const event of [
+      { type: 'response.created', response: { id } },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'message', role: 'assistant',
+        id: 'msg_fixture', content: [{ type: 'output_text', text: 'fixture response' }] } },
+      { type: 'response.completed', response: { id, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+    ]) res.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
+  const runner = new Runner(store, (id, model, task) => engines.command(store, vault, id, model, task));
+  let task;
+  t.after(async () => {
+    if (task && runner.latest(task.id)?.state === 'running') await runner.stop(task.id);
+    server.closeAllConnections(); server.close(); login.cancelAll(); store.close();
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 8 });
+  });
+  const old = store.createChat('old', 'codex');
+  await login.start(store, null, 'key', 'fixture-key', baseUrl, vault);
+  task = store.createChat('new', 'codex');
+  assert.ok(task.codex_profile);
+  assert.equal(store.task(old.id).codex_profile, null);
+  assert.equal((await login.status(store, task.id)).baseUrl, baseUrl);
+  await assert.rejects(login.start(store, task.id, 'key', 'fixture-key', baseUrl + '/other', vault), /绑定/);
+  const catalog = await require(path.join(src, 'acp-client.cjs')).modelCatalog(engines.command(store, vault, 'codex', null, task), root);
+  assert.deepEqual(catalog.models.map(m => m.id), ['fixture-first', 'fixture-second']);
+  const run = runner.submit(task.id, 'fixture request', [], randomUUID(), 'ask', { model: 'fixture-second' });
+  const until = Date.now() + 90000;
+  let row;
+  do { await delay(80); row = store.db.prepare('SELECT state, detail FROM runs WHERE id=?').get(run); }
+  while ((!row || row.state === 'running') && Date.now() < until);
+  assert.equal(row?.state, 'done', row?.detail || 'No model response');
+  assert.deepEqual(calls.at(-1), { model: 'fixture-second', auth: 'Bearer fixture-key' });
+});
+
 // Drive the unmodified provider runtimes against local model APIs, including a process restart.
 function reply(res, body, anthropic) {
   const message = { id: 'msg_1', type: 'message', role: 'assistant', model: body.model,
@@ -37,15 +90,15 @@ function reply(res, body, anthropic) {
   res.end();
 }
 
-for (const engine of ['deepseek', 'kimi']) {
-  test(engine + ' uses its bundled agent and restores history on a second turn', { skip: process.platform !== 'win32' }, async (t) => {
+for (const [engine, login] of [['deepseek', false], ['kimi', false], ['kimi', true]]) {
+  test(engine + (login ? ' with a signed-in runtime' : ' with an API key') + ' restores history on a second turn', { skip: process.platform !== 'win32' }, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-native-'));
     const store = new Workspace(dir);
     const calls = [];
     const server = http.createServer(async (req, res) => {
       if (req.method !== 'POST') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ data: [] }));
+        return res.end(JSON.stringify({ data: [{ id: 'deepseek-flash' }, { id: 'team-reasoner' }] }));
       }
       const parts = [];
       for await (const chunk of req) parts.push(chunk);
@@ -57,10 +110,28 @@ for (const engine of ['deepseek', 'kimi']) {
     await once(server, 'listening');
     const key = 'sk-' + 'a'.repeat(32);
     const vault = { seal: () => 'encrypted', open: () => key };
-    engines.saveProfile(store, vault, engine, { key });
+    const baseUrl = 'http://127.0.0.1:' + server.address().port;
+    const input = engine === 'deepseek' ? { key, baseUrl } : { key };
+    if (engine === 'deepseek') await engines.verifyDeepSeek(store, input);
+    if (login) {
+      const home = path.join(store.data, 'agent-sessions', 'kimi');
+      fs.mkdirSync(home, { recursive: true });
+      fs.writeFileSync(path.join(home, 'config.toml'), [
+        'default_model="small"', '[providers.fixture]', 'type="kimi"',
+        'base_url=' + JSON.stringify(baseUrl + '/v1'), 'api_key=' + JSON.stringify(key),
+        '[models.small]', 'provider="fixture"', 'model="k3"', 'max_context_size=32000',
+        '[models.large]', 'provider="fixture"', 'model="k3.1-pro"', 'max_context_size=64000',
+        'capabilities=["thinking"]', 'support_efforts=["low","high"]',
+      ].join('\n'));
+      engines.kimiConnected(store);
+      const catalog = await require(path.join(src, 'acp-client.cjs')).modelCatalog(engines.command(store, vault, 'kimi'), dir);
+      assert.equal(catalog.model, 'small');
+      assert.deepEqual(catalog.models.find(m => m.id === 'small').efforts, []);
+      assert.ok(catalog.models.find(m => m.id === 'large').efforts.includes('high'));
+    } else engines.saveProfile(store, vault, engine, input);
     const runner = new Runner(store, (id, model) => ({
       ...engines.command(store, vault, id, model),
-      baseUrl: 'http://127.0.0.1:' + server.address().port + (id === 'kimi' ? '/v1' : ''),
+      ...(id === 'kimi' && { baseUrl: baseUrl + '/v1' }),
     }));
     const task = store.createChat('native', engine).id;
     t.after(async () => {
@@ -73,11 +144,12 @@ for (const engine of ['deepseek', 'kimi']) {
     if (engine === 'deepseek')
       store.db.prepare("INSERT INTO runs(id,task,prompt,reply,state,started,thread) VALUES(?,?,?,?,'done',1,?)")
         .run(randomUUID(), task, 'old question', 'old answer', randomUUID());
-    const models = engine === 'kimi' ? ['k3', 'k3.1-pro'] : ['deepseek-flash', 'deepseek-v4-pro'];
+    const models = engine === 'kimi' ? ['k3', 'k3.1-pro'] : ['deepseek-flash', 'team-reasoner'];
     let thread;
     for (const [index, model] of models.entries()) {
       const prompt = index ? 'remember the first note' : 'a brand new note';
-      const id = runner.submit(task, prompt, [], randomUUID(), 'ask', { model });
+      const id = runner.submit(task, prompt, [], randomUUID(), 'ask', login ?
+        { model: index ? 'large' : 'small', effort: index ? 'high' : null } : { model });
       const deadline = Date.now() + 65000;
       let row;
       do {

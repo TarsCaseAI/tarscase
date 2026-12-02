@@ -69,9 +69,9 @@ npm start
 
 Codex、Claude、DeepSeek 和 Kimi 的任务在执行机器上统一通过 Agent Client Protocol（ACP v1）运行。工作台内置适配器，已有任务通过原引擎的会话 ID 续聊。[ACP 会话协议](https://agentclientprotocol.com/protocol/v1/session-setup)
 
-Windows x64 安装包内含 Codex 0.172.0 和独立的 ACP 适配器。通过「连接 ChatGPT」在 OpenAI 页面输入设备码，或通过「使用 API Key」验证 OpenAI 模型读取权限。每次新连接独立保存，旧对话继续使用创建时的身份和线程。升级前的对话沿用本机 Codex 身份。新连接的凭据使用 Windows 凭据存储，工作区备份不包含这些凭据和 Codex 原生会话。Claude 使用支持 `--restricted` 的本机 Claude Code，可沿用本机登录或填写 Anthropic API Key。
+Windows x64 安装包内含 Codex 0.172.0 和独立的 ACP 适配器。在引擎设置中选择 ChatGPT 登录，或选择「自定义 API」，填写支持 Responses API 的服务地址，再输入该服务的 API Key。新对话可使用新连接，已有 Codex 对话保留原连接和线程。Claude Code 使用本机程序，可选 Claude 订阅登录或 Anthropic API Key。
 
-Windows x64 安装包内置 DeepSeek Harness 和 Kimi Code CLI。选择 DeepSeek 并填写 DeepSeek API Key，或选择 Kimi、选定 Kimi Code 或 Moonshot 开放平台（中国）并填写对应的 API Key。密钥经系统加密后保存在当前账号的本机工作区。两个引擎均支持普通对话、项目任务和续聊。升级前通过 Claude Code 创建的 DeepSeek 对话首次续聊时，会把已保存的提问和回复带入新的 Harness 会话。
+Windows x64 安装包内置 DeepSeek Harness 和 Kimi Code CLI。DeepSeek 官方服务只需填写 API Key，自定义端点还需填写服务地址。保存时会读取该端点的模型列表。Kimi 使用「登录 Kimi Code」在浏览器授权，升级前保存的 Kimi Code 或 Moonshot API Key 仍可使用。进入对话后，在输入框的模型菜单中选择模型及其支持的推理强度。升级前通过 Claude Code 创建的 DeepSeek 对话首次续聊时，会把已保存的提问和回复带入新的 Harness 会话。
 
 目录保存设备名、项目名、对话标题及状态，并同步已结束轮次的提问和回复。每条回复最多同步前 131072 个 UTF-16 代码单元，界面会标明截断。上述内容保存在服务器 SQLite 中，服务器管理员可读取。连接期间，目录还会在内存中临时转发当前提问、回复片段、工具名称和批准详情。详情可能包含路径、命令或文件内容。超过远程预览上限的请求需在执行机器上处理。GitHub 和 Google 按各自的稳定用户 ID 区分。[设备目录部署说明](server/README.md)
 

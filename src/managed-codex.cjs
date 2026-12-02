@@ -24,11 +24,22 @@ function runtime() {
   };
 }
 
-function environment(home) {
+function customProfile(store, id) {
+  if (!id) return null;
+  try { return JSON.parse(fs.readFileSync(path.join(profileHome(store, id), 'provider.json'), 'utf8')); }
+  catch (e) { if (e.code !== 'ENOENT') throw e; return null; }
+}
+function customConnection(store, vault, id) {
+  const record = customProfile(store, id);
+  if (!record) return {};
+  const { baseUrl, key, model } = record;
+  return { baseUrl, key: vault.open(key), apiModel: model };
+}
+function environment(home, command) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (
-      /^(CODEX_CONFIG|DEFAULT_AUTH_REQUEST|MODEL_PROVIDER|LODY_CODEX_.*|NODE_OPTIONS|NODE_PATH)$/i.test(
+      /^(CODEX_CONFIG|DEFAULT_AUTH_REQUEST|MODEL_PROVIDER|LODY_CODEX_.*|TARSCASE_PROVIDER_KEY|NODE_OPTIONS|NODE_PATH)$/i.test(
         key,
       ) ||
       (home &&
@@ -37,6 +48,15 @@ function environment(home) {
       delete env[key];
   }
   if (home) env.CODEX_HOME = home;
+  if (command?.baseUrl && command.key) {
+    const config = JSON.stringify({
+      model_provider: 'tarscase', model: command.model || command.apiModel,
+      model_providers: { tarscase: { name: 'Custom API', base_url: command.baseUrl,
+        wire_api: 'responses', env_key: 'TARSCASE_PROVIDER_KEY', requires_openai_auth: false } },
+      shell_environment_policy: { exclude: ['TARSCASE_PROVIDER_KEY'] },
+    });
+    Object.assign(env, { CODEX_CONFIG: config, LODY_CODEX_PROFILE_CONFIG: config, TARSCASE_PROVIDER_KEY: command.key });
+  }
   return env;
 }
 
@@ -51,7 +71,7 @@ function transport(command, cwd, fd) {
     cwd,
     windowsHide: true,
     env: {
-      ...environment(command.home),
+      ...environment(command.home, command),
       CODEX_PATH: command.file,
       ELECTRON_RUN_AS_NODE: '1',
     },
@@ -92,6 +112,8 @@ function available() {
 }
 
 module.exports = {
+  customProfile,
+  customConnection,
   runtime,
   environment,
   transport,

@@ -61,6 +61,7 @@ function queryCodex(command, cwd, ready, receive) {
 }
 
 function codexUsage(command, cwd) {
+  if (command.baseUrl) return Promise.resolve({ account: 'apiKey', limits: [] });
   return queryCodex(command, cwd,
     send => send({ id: 2, method: 'account/read', params: { refreshToken: false } }),
     (id, result, send) => {
@@ -191,25 +192,30 @@ function claudeCatalog(command, cwd) {
   );
 }
 
-async function modelCatalog(command, cwd) {
-  if (command.engine === 'codex') return codexCatalog(command, cwd);
-  if (command.engine === 'claude') return claudeCatalog(command, cwd);
-  const response = await fetch(command.baseUrl + '/models', {
+async function endpointCatalog(command, signal) {
+  const baseUrl = command.engine === 'deepseek' && require('./native-agents.cjs').officialDeepSeek(command.baseUrl)
+    ? 'https://api.deepseek.com' : command.baseUrl;
+  const response = await fetch(baseUrl + '/models', {
     headers: { Authorization: 'Bearer ' + command.key },
     redirect: 'error',
-    signal: AbortSignal.timeout(10000),
+    signal: signal || AbortSignal.timeout(10000),
   });
   if (!response.ok)
-    throw Error('无法读取' + (command.engine === 'kimi' ? ' Kimi ' : ' DeepSeek ') + '模型列表（' + response.status + '）。');
+    throw Error('服务拒绝了模型列表请求（HTTP ' + response.status + '），请检查地址和 API Key。');
   const { data } = await response.json();
-  const models = data.map((m) => ({
+  if (!Array.isArray(data)) throw Error('服务未返回有效的模型列表。');
+  const models = data.filter(m => typeof m?.id === 'string' && m.id).map((m) => ({
     id: m.id,
     name: m.name || m.id,
-    efforts: (command.engine === 'deepseek' ? m.effort?.supported_levels || [] : []).filter((x) =>
-      ['low', 'medium', 'high', 'xhigh', 'max'].includes(x),
-    ),
-    defaultEffort: command.engine === 'deepseek' ? m.effort?.default_level : null,
+    efforts: (Array.isArray(m.effort?.supported_levels) ? m.effort.supported_levels : []).filter(x =>
+      typeof x === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(x)),
+    defaultEffort: m.effort?.default_level || null,
   }));
-  return { models, model: command.model };
+  return { models, model: models.find(m => m.id === command.model)?.id || models[0]?.id };
 }
-module.exports = { modelCatalog, codexUsage };
+async function modelCatalog(command, cwd) {
+  if (command.engine === 'codex' && !command.baseUrl) return codexCatalog(command, cwd);
+  if (command.engine === 'claude') return claudeCatalog(command, cwd);
+  return endpointCatalog(command);
+}
+module.exports = { modelCatalog, endpointCatalog, codexUsage };

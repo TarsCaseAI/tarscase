@@ -2,15 +2,10 @@ const modelPicker = (() => {
   const popover = $('modelPopover'),
     search = $('modelSearch'),
     list = $('modelList');
-  const labels = {
-    minimal: 'Minimal',
-    low: 'Low',
-    medium: 'Med',
-    high: 'High',
-    xhigh: 'XHigh',
-    max: 'Max',
-    ultra: '极致',
-  };
+  function effortLabel(value) {
+    if (!value) return '';
+    return value === 'xhigh' ? 'X-High' : value.charAt(0).toUpperCase() + value.slice(1);
+  }
   const choices = new Map();
   let context,
     catalog,
@@ -49,7 +44,7 @@ const modelPicker = (() => {
       : model);
     const effort = confirmed ? selected.effort
       : choice?.effort ?? known?.effort ?? (context.preview?.model === model ? context.preview.effort : null);
-    return [name, labels[effort] || effort].filter(Boolean).join(' ');
+    return [name, effortLabel(effort)].filter(Boolean).join(' ');
   }
 
   function selectedId() {
@@ -164,7 +159,7 @@ const modelPicker = (() => {
       ...(item?.efforts || []).map((effort) => {
         const b = document.createElement('button');
         b.type = 'button';
-        b.textContent = labels[effort] || effort;
+        b.textContent = effortLabel(effort);
         b.setAttribute('aria-pressed', String(selected.effort === effort));
         b.onclick = () => {
           choices.set(context.key, { ...selected, effort });

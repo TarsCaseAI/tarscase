@@ -12,6 +12,12 @@ const file = (n) => path.join(root, n),
 const { Accounts } = require(path.join(src, 'accounts.cjs'));
 const { Workspace } = require(path.join(src, 'workspace.cjs'));
 if (role === 'A') {
+  require(path.join(src, 'codex-login.cjs')).CodexLogin.prototype.status = async () => ({ method: 'ChatGPT', local: true });
+  require(path.join(src, 'model-catalog.cjs')).endpointCatalog = async ({ baseUrl, key }) => {
+    assert.equal(baseUrl, 'https://qa.example/v1');
+    assert.equal(key, 'qa-only');
+    return { model: 'qa-saved', models: [{ id: 'qa-saved' }] };
+  };
   require(path.join(src, 'model-catalog.cjs')).codexUsage = async () => ({
     account: 'chatgpt', limits: [{ name: 'QA Codex', windows: [{ used: 94, minutes: 10080, resetsAt: Date.now() + 3600000 }] }],
   });
@@ -19,7 +25,7 @@ if (role === 'A') {
 }
 require(path.join(src, 'acp-client.cjs')).modelCatalog = async () => ({
   model: 'qa-base', effort: 'high', models: ['qa-base', 'qa-pro'].map(id => ({
-    id, name: id, efforts: ['low','high'], defaultEffort: 'high', fastTier: 'priority',
+    id, name: id, efforts: ['low','high','ultra'], defaultEffort: 'high', fastTier: 'priority',
   })),
 });
 Accounts.prototype.verify = async function () {};
@@ -53,6 +59,7 @@ if (!process.send && role === 'B') {
 }
 const engines = require(path.join(src, 'engines.cjs')),
   profile = engines.profile;
+engines.claudeSignedIn = async () => true;
 engines.profile = (s, id) => ({ ...profile(s, id), ready: id === 'claude' });
 engines.command = () => ({
   file: process.execPath,
@@ -192,13 +199,22 @@ app.on('browser-window-created', (_, win) =>
         if (legacyPeer) assert.ok(names.includes('Claude'));
         else {
           assert.deepEqual(names, ['Codex', 'Claude', 'DeepSeek', 'Kimi']);
+          if (role === 'A') {
+            await wait('bound Codex account', () => js("$('newCodexConnection').checkVisibility()"));
+            assert.ok(await js("!$('connectChatGPT').checkVisibility() && !$('codexKey').checkVisibility()"));
+            await js("$('newCodexConnection').click(); $('codexMethod').value='key'; $('codexMethod').dispatchEvent(new Event('change'))");
+            assert.ok(await js("$('codexBaseUrl').checkVisibility() && !$('codexKey').checkVisibility()"));
+            await js("$('codexNext').click()");
+            assert.ok(await js("$('codexKey').checkVisibility()"));
+          }
           await js("$('profileEngine').querySelector('[data-engine=kimi]').click()");
-          assert.ok(await js("$('kimiAccount').checkVisibility() && $('engineKey').checkVisibility() && !$('engineFile').checkVisibility()"));
-          assert.equal(await js("$('engineKeyLabel').textContent"), 'Kimi Code API Key');
-          await js("$('kimiAccount').value='moonshot'; $('kimiAccount').dispatchEvent(new Event('change'))");
-          assert.equal(await js("$('engineKeyLabel').textContent"), 'Moonshot API Key');
+          assert.ok(await js("$('startProviderLogin').checkVisibility() && $('startProviderLogin').textContent==='登录 Kimi Code' && !$('engineKey').checkVisibility() && !$('engineFile').checkVisibility()"));
+          await js("$('profileEngine').querySelector('[data-engine=claude]').click()");
+          assert.ok(await js("$('startProviderLogin').checkVisibility() && !$('engineKey').checkVisibility()"));
+          await js("$('claudeMethod').value='key'; $('claudeMethod').dispatchEvent(new Event('change'))");
+          assert.ok(await js("!$('startProviderLogin').checkVisibility() && $('engineKey').checkVisibility()"));
           await js("$('profileEngine').querySelector('[data-engine=deepseek]').click()");
-          assert.ok(await js("$('engineKey').checkVisibility() && !$('kimiAccount').checkVisibility() && !$('engineFile').checkVisibility()"));
+          assert.ok(await js("$('engineKey').checkVisibility() && !$('deepseekEndpoint').checkVisibility() && !$('engineFile').checkVisibility()"));
           assert.equal(await js("$('engineKeyLabel').textContent"), 'DeepSeek API Key');
         }
         await js("$('dismissEngine').click()");
@@ -247,6 +263,11 @@ app.on('browser-window-created', (_, win) =>
         await js("$('manageMachines').click()");
       }
       await wait('settings', () => js("$('machineSettings').open"));
+      if (role === 'A') {
+        await js("$('machineEngines').click()");
+        await wait('machine engine settings', () => js("$('engineSettings').open && $('engineSettingsTitle').textContent==='本机引擎配置'"));
+        await js("$('dismissEngine').click()");
+      }
       if (role === 'A' && fs.existsSync(file('closed'))) {
         assert.equal(await js("$('prompt').value"), 'draft after restart');
         await wait('receipt', async () => {
@@ -344,17 +365,17 @@ app.on('browser-window-created', (_, win) =>
           "$('profileEngine').querySelector('[data-engine=deepseek]').click()",
         );
         await js(
-          "$('engineModel').value='qa-saved'; $('engineKey').value='qa-only'; $('saveEngine').click()",
+          "$('deepseekService').value='custom'; $('deepseekService').dispatchEvent(new Event('change')); $('deepseekEndpoint').value='https://qa.example/v1'; $('engineKey').value='qa-only'; $('saveEngine').click()",
         );
         await wait('saved default engine', () =>
           js("api.initialEngine().then(e => e.preferred === 'deepseek')"),
         );
         await wait('saved key action', () => js("$('removeEngineKey')?.checkVisibility() && !$('saveEngine').disabled"));
-        await js("$('engineModel').value='qa-draft'; $('removeEngineKey').click()");
+        await js("$('removeEngineKey').click()");
         await wait('removed only the saved key', () => js("api.engineProfiles().then(ps => ps.some(p => p.id==='deepseek' && !p.hasKey && p.model==='qa-saved'))"));
         await wait('key removal finished', () => js("!$('saveEngine').disabled && $('removeEngineKey').hidden"));
-        assert.equal(await js("$('engineModel').value"), 'qa-draft');
-        await js("$('engineModel').value='qa-saved'; $('engineKey').value='qa-only'; $('saveEngine').click()");
+        assert.equal(await js("$('deepseekEndpoint').value"), 'https://qa.example/v1');
+        await js("$('engineKey').value='qa-only'; $('saveEngine').click()");
         await wait('replacement key saved', () => js("!$('saveEngine').disabled && api.engineProfiles().then(ps => ps.some(p => p.id==='deepseek' && p.hasKey))"));
         assert.equal(await js("$('runEngine').value"), 'claude');
         await js("$('dismissEngine').click()");
@@ -472,6 +493,7 @@ app.on('browser-window-created', (_, win) =>
           await js("outputCursor = null; refreshOutput()");
           await js("$('modelSwitch').click()");
           assert.equal(await js("$('selectedModel').textContent"), nextModel);
+          assert.ok(await js("[...$('effortLevels').children].some(b => b.textContent==='Ultra')"));
           await js("[...$('effortLevels').children].find(b => b.textContent==='Low').click(); $('modelPopover').hidePopover()");
           await js("$('prompt').value='follow-up'; controls(); $('composer').requestSubmit()");
           await wait('new model ran in the original thread', () => js(`!busy && api.output(task.id).then(o =>

@@ -19,9 +19,12 @@ async function initialize(agent, clientCapabilities = {}) {
 }
 
 async function modelCatalog(command, cwd) {
-  if (command.native) return require('./model-catalog.cjs').modelCatalog(command, cwd);
-  if (command.managed) {
-    const io = managedCodex.transport(command, cwd);
+  const kimiLogin = command.native === 'kimi' && !command.key;
+  if ((command.native && !kimiLogin) || (command.managed && command.baseUrl))
+    return require('./model-catalog.cjs').modelCatalog(command, cwd);
+  if (command.managed || kimiLogin) {
+    const io = kimiLogin ? require('./native-agents.cjs').transport(command, { folder: cwd }, 'ask') :
+      managedCodex.transport(command, cwd);
     const connection = client({ name: 'tarscase-models' }).connect(io.stream);
     const timeout = setTimeout(() => io.close(), 30000);
     try {
@@ -34,7 +37,21 @@ async function modelCatalog(command, cwd) {
       try {
         const options = session.configOptions || [];
         const option = (id) => options.find((o) => o.id === id);
+        if (kimiLogin) {
+          const initial = option('model'), models = [];
+          const entries = (initial?.options || []).flatMap(m => m.options || [m]);
+          for (const item of entries) {
+            const config = item.value === initial.currentValue ? options :
+              (await agent.request('session/set_config_option', { sessionId: session.sessionId,
+                configId: 'model', value: item.value })).configOptions;
+            const thinking = config?.find(o => o.category === 'thought_level');
+            models.push({ id: item.value, name: item.name || item.value,
+              efforts: (thinking?.options || []).map(o => o.value), defaultEffort: thinking?.currentValue });
+          }
+          return { models, model: command.model || initial?.currentValue };
+        }
         const caps = session._meta?.lody?.modelCapabilities?.models || {};
+        const efforts = session._meta?.lody?.modelReasoningEfforts || {};
         const models = (option('model')?.options || []).map((m) => ({
           id: m.value,
           name:
@@ -42,7 +59,7 @@ async function modelCatalog(command, cwd) {
               ? 'GPT-' + m.name.replaceAll(' ', '-')
               : m.name || m.value,
           description: m.description || '',
-          efforts: caps[m.value]?.effortValues || [],
+          efforts: caps[m.value]?.effortValues || efforts[m.value] || [],
           fastTier: caps[m.value]?.fastMode ? 'priority' : null,
         }));
         return {
@@ -59,7 +76,7 @@ async function modelCatalog(command, cwd) {
     } finally {
       clearTimeout(timeout);
       connection.close();
-      io.close();
+      await io.close();
     }
   }
   const adapter = createEngineAgent({
@@ -312,13 +329,13 @@ class AcpTurn {
       if (this.external && options) {
         for (const [id, value] of [
           ['model', options.model],
-          ['reasoning_effort', options.effort],
+          [native === 'kimi' ? 'thinking' : 'reasoning_effort', options.effort],
           ['fast-mode', options.tier],
         ]) {
           if (!value) continue;
           const entry = config.find((o) => o.id === id);
           let selected = value;
-          if (id === 'model' && native === 'kimi') continue; // KIMI_MODEL_NAME binds the model for this process.
+          if (id === 'model' && native === 'kimi' && !this.external.kimiLogin) continue;
           if (id === 'model' && native === 'deepseek') selected = JSON.stringify(['deepseek-official', value]);
           if (id === 'fast-mode') {
             const fast = value === 'fast' || value === 'priority';
@@ -346,7 +363,7 @@ class AcpTurn {
       const value = id => config.find(entry => entry.id === id)?.currentValue;
       this.activeOptions = {
         model: options?.model || value('model'),
-        effort: options?.effort || value('reasoning_effort'),
+        effort: options?.effort || value(native === 'kimi' ? 'thinking' : 'reasoning_effort'),
         tier: options?.tier || (['on', 'fast', true].includes(value('fast-mode')) ? 'priority' : 'default'),
       };
       this.prompting = true;

@@ -14,9 +14,11 @@ function saved(store, id) {
   return JSON.parse(store.getSetting('engine.' + engineId(id)) || '{}');
 }
 function modelPreview(store, id, taskId) {
-  const { model, account } = saved(store, id);
-  if (id !== 'codex') return { model: model || (nativeAgents.runtimes[id] ? nativeAgents.provider(id, account).model : null) };
+  const { model, account, auth, baseUrl } = saved(store, id);
+  if (id !== 'codex') return { model: model || (nativeAgents.runtimes[id] && auth !== 'login' && !baseUrl ? nativeAgents.provider(id, account).model : null) };
   const binding = taskId ? store.task(taskId).codex_profile : store.getSetting('codex.activeProfile');
+  const custom = managedCodex.customProfile(store, binding);
+  if (custom) return { model: custom.model };
   const home = managedCodex.profileHome(store, binding) || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
   try {
     const config = parseToml(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'));
@@ -76,7 +78,8 @@ function profile(store, id) {
     return {
       id, bundled: true, file: '', program: nativeAgents.binary,
       model: config.model || '', account: config.account || 'coding',
-      hasKey: !!config.key, ready: !!config.key && nativeAgents.installed(id),
+      baseUrl: config.baseUrl || '', auth: config.auth || (config.key ? 'key' : ''),
+      hasKey: !!config.key, ready: (!!config.key || (id === 'kimi' && config.auth === 'login')) && nativeAgents.installed(id),
     };
   const file =
     config.file || (id === 'codex' ? store.getSetting('codex') : '') || '';
@@ -93,12 +96,17 @@ function profile(store, id) {
     program,
     model: config.model || '',
     hasKey: !!config.key,
+    auth: config.auth,
     ready: !!program,
   };
 }
 function saveProfile(store, vault, id, input) {
   const current = saved(store, id);
-  const model = String(input.model || '').trim(),
+  const baseUrl = id === 'deepseek' && (input.baseUrl ?? current.baseUrl) ?
+    nativeAgents.apiEndpoint(input.baseUrl ?? current.baseUrl) : '';
+  const endpointChanged = (current.baseUrl || '') !== baseUrl;
+  if (endpointChanged && !input.key) throw Error('更换服务地址时，请输入该服务的 API Key。');
+  const model = String(input.model ?? (endpointChanged ? '' : current.model) ?? '').trim(),
     file = nativeAgents.runtimes[id] ? '' : String(input.file || '').trim();
   if (model && !modelIdPattern.test(model)) throw Error('模型名称无效。');
   if (id === 'codex' && process.platform === 'win32') {
@@ -126,9 +134,35 @@ function saveProfile(store, vault, id, input) {
       throw Error('API Key 格式无效。');
     key = vault.seal(input.key);
   }
-  store.setSetting('engine.' + id, JSON.stringify({ file, model, key, account }));
+  const auth = (id === 'kimi' && !input.key) ? current.auth :
+    id === 'claude' && !key ? input.auth || current.auth : undefined;
+  const modelIds = id === 'deepseek' && baseUrl ? input.modelIds || (!endpointChanged && current.modelIds) : undefined;
+  store.setSetting('engine.' + id, JSON.stringify({ file, model, key, account, auth, ...(baseUrl && { baseUrl }), ...(modelIds && { modelIds }) }));
   if (id === 'codex') store.setSetting('codex', file);
   return profile(store, id);
+}
+function kimiConnected(store) {
+  const current = saved(store, 'kimi');
+  store.setSetting('engine.kimi', JSON.stringify({ ...current, auth: 'login', model: '', key: undefined, account: undefined }));
+}
+async function verifyDeepSeek(store, input) {
+  const original = store.getSetting('engine.deepseek');
+  const current = saved(store, 'deepseek');
+  const baseUrl = input.baseUrl ? nativeAgents.apiEndpoint(input.baseUrl) : '';
+  const changed = (current.baseUrl || '') !== baseUrl;
+  if (changed && !input.key) throw Error('更换服务地址时，请输入该服务的 API Key。');
+  if (!input.key && !changed && current.key) return;
+  if (typeof input.key !== 'string' || !input.key || input.key.length > 4096 || /\s/.test(input.key))
+    throw Error('请输入有效的 DeepSeek API Key。');
+  const official = nativeAgents.provider('deepseek');
+  const { models, model } = await require('./model-catalog.cjs').endpointCatalog({
+    engine: 'deepseek', baseUrl: baseUrl || official.url,
+    key: input.key, model: (!changed && current.model) || (!baseUrl && official.model),
+  });
+  if (!model) throw Error('服务没有返回可用模型。');
+  if (store.getSetting('engine.deepseek') !== original) throw Error('引擎配置已更新，请重新打开设置。');
+  input.model = model;
+  input.modelIds = models.map(m => m.id);
 }
 function removeKey(store, id, account) {
   const current = saved(store, id);
@@ -154,7 +188,7 @@ function initialEngine(store) {
     const config = saved(store, id);
     if (id === 'codex' && store.getSetting('codex.activeProfile')) return true;
     return (
-      (config.file || config.key || config.model) && profile(store, id).ready
+      (config.file || config.key || config.model || config.auth === 'login') && profile(store, id).ready
     );
   });
   return { preferred: configured || 'codex', firstRun: !configured };
@@ -164,26 +198,38 @@ async function checkDefault(store, id, input) {
     return;
   const file = findProgram(id, String(input.file || '').trim());
   if (!file) return;
+  if (input.auth === 'key') throw Error('请输入 Anthropic API Key。');
+  if (!(await claudeSignedIn(file, input.auth === 'login'))) throw Error('请先登录本机 Claude Code，或填写 Anthropic API Key。');
+}
+function claudeEnvironment() {
+  const env = { ...process.env };
+  for (const name of Object.keys(env))
+    if (/^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_TOKEN)/i.test(name)) delete env[name];
+  return env;
+}
+async function claudeSignedIn(file, subscription) {
+  if (!file) return false;
   if (
     !path.isAbsolute(file) ||
     (process.platform === 'win32' &&
       path.extname(file).toLowerCase() !== '.exe')
   )
     throw Error('请选择本机 Claude Code 可执行文件。');
-  await new Promise((resolve, reject) => {
+  return new Promise(resolve => {
     require('node:child_process').execFile(
       file,
       ['auth', 'status', '--json'],
       {
         windowsHide: true,
+        env: subscription ? claudeEnvironment() : undefined,
         timeout: 12000,
         maxBuffer: 65536,
       },
       (error, stdout) => {
         try {
-          if (!error && JSON.parse(stdout).loggedIn === true) return resolve();
+          if (!error && JSON.parse(stdout).loggedIn === true) return resolve(true);
         } catch {}
-        reject(Error('请先登录本机 Claude Code，或填写 Anthropic API Key。'));
+        resolve(false);
       },
     );
   });
@@ -194,25 +240,26 @@ function command(store, vault, id = 'codex', model, task) {
   const result = { engine: id, file: p.program, model: model || p.model };
   if (p.bundled) {
     const service = nativeAgents.provider(id, p.account);
-    return { ...result, native: id, model: result.model || service.model,
-      baseUrl: service.url, key: vault.open(saved(store, id).key),
+    return { ...result, native: id, model: result.model || (p.auth !== 'login' && !p.baseUrl ? service.model : ''),
+      baseUrl: p.baseUrl || service.url, key: p.hasKey ? vault.open(saved(store, id).key) : undefined,
+      ...(id === 'deepseek' && { modelIds: saved(store, id).modelIds }),
       home: path.join(store.data, 'agent-sessions', id) };
   }
-  if (id === 'codex')
+  if (id === 'codex') {
+    const binding = task ? task.codex_profile : store.getSetting('codex.activeProfile');
+    const connection = managedCodex.customConnection(store, vault, binding);
     return {
       ...result,
       managed: process.platform === 'win32',
-      home: managedCodex.profileHome(
-        store,
-        task ? task.codex_profile : store.getSetting('codex.activeProfile'),
-      ),
+      home: managedCodex.profileHome(store, binding),
+      ...connection,
+      model: model || connection.apiModel || result.model,
     };
-  const key = saved(store, id).key;
+  }
+  const { key, auth } = saved(store, id);
+  if (id === 'claude' && auth === 'login') result.env = claudeEnvironment();
   if (key) {
-    const env = { ...process.env };
-    for (const name of Object.keys(env))
-      if (/^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_TOKEN)/i.test(name))
-        delete env[name];
+    const env = claudeEnvironment();
     Object.assign(env, {
       ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
       ANTHROPIC_API_KEY: vault.open(key),
@@ -359,6 +406,11 @@ function invocation(
   };
 }
 module.exports = {
+  kimiConnected,
+  verifyDeepSeek,
+  findProgram,
+  claudeSignedIn,
+  claudeEnvironment,
   kinds,
   modelPreview,
   engineId,
