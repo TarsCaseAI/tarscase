@@ -25,7 +25,7 @@
     }[phase]);
   }
   function showNotice() {
-    if (!pendingNotice || document.querySelector('dialog[open]')) return;
+    if (!pendingNotice || el('workspaceMain').hidden || document.querySelector('dialog[open]')) return;
     pendingNotice = false;
     dialog.showModal();
   }
@@ -38,6 +38,7 @@
     }
   });
   document.addEventListener('close', showNotice, true);
+  window.addEventListener('workspaceOpened', showNotice);
   el('accountAbout').onclick = async () => {
     pendingNotice = false;
     dialog.showModal();

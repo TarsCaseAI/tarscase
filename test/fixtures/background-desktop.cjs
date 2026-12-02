@@ -119,6 +119,7 @@ app.on('browser-window-created', (_, win) => {
       };
       await until(() => win.isVisible());
       if (mode === 'tray') {
+        await until(() => js("!busy && !$('workspaceMain').hidden"));
         await js("document.getElementById('prompt').value = '托盘草稿'");
         app.once('will-quit', () => fs.writeFileSync(file('desktop-quit'), '1'));
         win.close();
@@ -126,7 +127,6 @@ app.on('browser-window-created', (_, win) => {
         fs.writeFileSync(file('closed'), '1');
         await until(() => win.isVisible());
         assert.equal(await js("document.getElementById('prompt').value"), '托盘草稿');
-        await js('api.enterWorkspace()');
         const created = require('node:events').once(app, 'browser-window-created');
         await js("api.createChat('独立窗口','claude').then(task => api.openConversationWindow('tarscase://conversation/' + task.id))");
         const [, conversation] = await created;
@@ -156,8 +156,6 @@ app.on('browser-window-created', (_, win) => {
         };
         const timer = setInterval(sample, 40);
         try {
-          await until(() => js("!$('continueAccount').hidden"));
-          await js("$('continueAccount').click()");
           await until(() =>
             js(
               "!busy && task?.id && chats.length === 10000 && !$('details').hidden",
@@ -190,7 +188,7 @@ app.on('browser-window-created', (_, win) => {
         }
       }
       if (!fs.existsSync(file('closed'))) {
-        await js('api.enterWorkspace()');
+        await until(() => js("!busy && !$('workspaceMain').hidden"));
         const task = await js("api.createChat('reconnect','claude')");
         const id = JSON.stringify(task.id);
         const png =
@@ -227,8 +225,10 @@ app.on('browser-window-created', (_, win) => {
       } else {
         const state = JSON.parse(fs.readFileSync(file('state')));
         assert.notEqual(process.pid, state.pid);
-        if (!(await js('api.accountStatus()')).workspaceOpen)
-          await js('api.enterWorkspace()');
+        if (process.env.TARSCASE_TEST_PREVIOUS_ASAR && await js("!!$('continueAccount')")) {
+          await until(() => js("!$('workspaceMain').hidden || $('continueAccount').checkVisibility()"));
+          await js("if ($('continueAccount').checkVisibility()) $('continueAccount').click()");
+        }
         await until(() =>
           js(
             "document.getElementById('detailTitle').textContent==='reconnect'",

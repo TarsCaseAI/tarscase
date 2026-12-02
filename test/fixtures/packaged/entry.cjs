@@ -24,10 +24,16 @@ require(path.join(src, 'acp-client.cjs')).modelCatalog = async () => ({
 });
 Accounts.prototype.verify = async function () {};
 if (!process.send && role === 'A') {
-  Accounts.prototype.login = async function (provider) {
-    const id = fs.readFileSync(file('login-account'), 'utf8');
-    this.store.setSetting('oauth.session', this.seal({ account: { provider, id, name: 'QA ' + id }, token: 'test' }));
+  Accounts.prototype.githubToken = async function (_clientId, attempt) {
+    attempt.code = 'QA-1234';
     this.changed();
+    while (!fs.existsSync(file('authorize-login')))
+      await delay(30, undefined, { signal: attempt.controller.signal });
+    return { access_token: 'test' };
+  };
+  Accounts.prototype.identity = async function (provider) {
+    const id = fs.readFileSync(file('login-account'), 'utf8');
+    return { provider, id, name: 'QA ' + id };
   };
 }
 if (!process.send && role === 'B') {
@@ -158,9 +164,20 @@ app.on('browser-window-created', (_, win) =>
         assert.match(await js("$('appUpdateMessage').innerText"), /999\.0\.1/);
         await js("$('closeAbout').click()");
       }
-      await wait('account', () => js("!$('continueAccount').hidden"));
-      await js("$('continueAccount').click()");
+      await wait('saved sign-in resolved', () => js("!$('workspaceMain').hidden || $('continueAccount')?.checkVisibility()"));
+      if (legacyPeer && await js("$('continueAccount')?.checkVisibility()"))
+        await js("$('continueAccount').click()");
+      else
+        assert.ok(await js("!$('workspaceMain').hidden && $('loginScreen').hidden"), 'a saved sign-in opens the workbench automatically');
       await wait('workspace', () => js("!busy && !$('workspaceMain').hidden"));
+      if (!legacyPeer) {
+        assert.equal(await js("$('engineSettings').open"), false);
+        if (!fs.existsSync(file('closed'))) {
+          await js("$('prompt').value='configure first message'; controls(); $('composer').requestSubmit()");
+          await wait('first message requests an engine', () => js("!busy && $('engineSettings').open"));
+          assert.equal(await js("$('prompt').value"), 'configure first message');
+        }
+      }
       if (
         await js(
           "$('engineSettings')?.open && $('dismissEngine')?.textContent === '稍后配置'",
@@ -182,6 +199,7 @@ app.on('browser-window-created', (_, win) =>
           assert.equal(await js("$('engineKeyLabel').textContent"), 'DeepSeek API Key');
         }
         await js("$('dismissEngine').click()");
+        if (!legacyPeer) await js("$('prompt').value=''; $('prompt').dispatchEvent(new Event('input'))");
       }
       if (role === 'A') {
         const originalEngine = await js("$('runEngine').value");
@@ -477,13 +495,20 @@ app.on('browser-window-created', (_, win) =>
         await wait('returning to the last submitted local project', () => js(`!busy && project?.id === ${JSON.stringify(gitTask.project)}`));
         await js("$('prompt').value='private to first account'; $('prompt').dispatchEvent(new Event('input')); $('accountMenu').click(); $('logout').click()");
         await wait('signed out', () =>
-          js("!!$('githubLogin') && $('githubLogin').checkVisibility() && $('themeSelect').value === 'dark'").catch(() => false),
+          js("!!$('githubLogin') && $('githubLogin').checkVisibility() && !$('workspaceMain').checkVisibility()").catch(() => false),
         );
+        assert.deepEqual(await js("[...$('loginScreen').querySelectorAll('button, select')].filter(el=>el.checkVisibility()).map(el=>el.id)"), ['githubLogin']);
+        assert.ok(await js("$('accountDialog').contains($('themeSelect')) && !$('themeSelect').checkVisibility() && matchMedia('(prefers-color-scheme: dark)').matches"));
         mark('login-account', '456');
         await js("$('githubLogin').click()");
-        await wait('second test account', () => js("$('continueAccount').checkVisibility()"));
-        await js("$('continueAccount').click()");
+        await wait('browser device code', () => js("$('deviceCode').checkVisibility() && $('deviceCode').textContent==='QA-1234' && !$('githubLogin').checkVisibility()"));
+        await js("$('cancelLogin').click()");
+        await wait('cancel returns to sign-in', () => js("$('githubLogin').checkVisibility() && !$('deviceCode').checkVisibility()"));
+        await js("$('githubLogin').click()");
+        await wait('second device code', () => js("$('deviceCode').checkVisibility()"));
+        mark('authorize-login');
         await wait('second workspace', () => js("!busy && composerOwner==='github:456'"));
+        assert.ok(await js("$('loginScreen').hidden && !$('engineSettings').open"));
         assert.equal(await js("$('prompt').value"), '');
         assert.ok(await js('!project && !remoteView'));
         mark(

@@ -111,6 +111,7 @@ class Accounts {
       sleep,
     });
     this.attempt = null;
+    this.restoring = null;
     this.workspaceOpen = false;
   }
   seal(value) {
@@ -189,7 +190,7 @@ class Accounts {
   }
   requireWorkspace() {
     const status = this.status();
-    if (!status.workspaceOpen) throw new Error('请先登录并进入工作区。');
+    if (!status.workspaceOpen) throw new Error('请先登录。');
     return status.account;
   }
   syncProof() {
@@ -210,7 +211,19 @@ class Accounts {
   }
   async enterWorkspace() {
     const original = this.store.getSetting('oauth.session');
-    if (!this.status().account) throw new Error('请先登录。');
+    const state = this.status();
+    if (!state.account) throw new Error('请先登录。');
+    if (state.workspaceOpen) return;
+    if (this.restoring?.session === original) return this.restoring.promise;
+    const promise = this.restoreSession(original);
+    this.restoring = { session: original, promise };
+    try {
+      await promise;
+    } finally {
+      if (this.restoring?.promise === promise) this.restoring = null;
+    }
+  }
+  async restoreSession(original) {
     try {
       await this.verify();
     } catch (error) {

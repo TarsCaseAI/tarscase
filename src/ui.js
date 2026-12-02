@@ -751,7 +751,7 @@ async function sendMessage() {
   const engineTaskId = task?.engine === engine ? task.id : null;
   const permission = permissionMode();
   if (!(await engineSettings.ready(engine, engineTaskId))) {
-    await engineSettings.open(engine, engineTaskId);
+    await engineSettings.openForSend(engine, engineTaskId);
     return;
   }
   const paired = !task && !!project && $('pairEnabled').checked;
@@ -911,7 +911,6 @@ window.addEventListener(
         catch (error) { await listTasks(); showError(error); }
       } else if (previous) await listTasks(previous.id, previous.project, saved);
       else await listTasks(null, lastUsedTarget);
-      await engineSettings.openFirstRun();
       if (document.activeElement === document.body) $('prompt').focus();
     }),
   { once: true },

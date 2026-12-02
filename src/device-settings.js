@@ -13,7 +13,7 @@ const engineSettings = (() => {
     poll;
   const editorLabels = {
     configure: { title: '本机引擎配置', save: '保存引擎' },
-    firstRun: { title: '选择并配置模型', save: '保存并进入工作区' },
+    firstRun: { title: '选择并配置模型', save: '保存并返回对话' },
     default: { title: '新对话默认引擎', save: '设为默认引擎' },
   };
   function stopPolling() {
@@ -259,8 +259,7 @@ const engineSettings = (() => {
     open,
     modelLabel,
     loadModels,
-    openFirstRun: () =>
-      firstRun ? open(defaultEngine, null, 'firstRun') : undefined,
+    openForSend: (id, taskId) => open(id, taskId, firstRun && !taskId ? 'firstRun' : 'configure'),
     openDefault: () => open(defaultEngine, null, 'default'),
     preferred: () => draftEngine || defaultEngine,
     ready: async (id, taskId) => {

@@ -218,7 +218,7 @@ test('Google refusal releases the listener and never exchanges a code', async (t
   assert.equal(accounts.status().pending, null);
 });
 
-test('workspace starts locked, resumes a saved account explicitly, and locks again on logout or revocation', async (t) => {
+test('a returning workspace verifies its saved account, works offline and locks on logout or revocation', async (t) => {
   let status = 200;
   const { accounts, create } = setup(t, {
     defaults: { githubClientId: 'id' },
@@ -253,5 +253,21 @@ test('workspace starts locked, resumes a saved account explicitly, and locks aga
   status = 200;
   await accounts.login('github');
   accounts.logout();
+  assert.throws(() => accounts.requireWorkspace(), /登录/);
+});
+
+test('concurrent windows share a session check and a sign-out during that check wins', async (t) => {
+  let checks = 0, finish;
+  const response = new Promise(resolve => { finish = resolve; });
+  const { accounts, values } = setup(t, {
+    request: async () => { checks++; await response; return Response.json({ id: 42, login: 'tester' }); },
+  });
+  values.set('oauth.session', accounts.seal({ account: { provider: 'github', id: '42' }, token: 'fixture' }));
+  const first = accounts.enterWorkspace();
+  const second = accounts.enterWorkspace();
+  accounts.logout();
+  finish();
+  await Promise.all([assert.rejects(first, /重新登录/), assert.rejects(second, /重新登录/)]);
+  assert.equal(checks, 1);
   assert.throws(() => accounts.requireWorkspace(), /登录/);
 });

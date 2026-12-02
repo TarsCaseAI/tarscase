@@ -47,45 +47,40 @@ body {
 #loginScreen {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: minmax(285px, 48%) 1fr;
-  min-height: 0;
-}
-.login-art {
-  position: relative;
-  overflow: hidden;
-  padding: clamp(28px, 4vw, 60px);
-  color: #fff6e8;
-  background: #222426 url("login-landscape.webp") center / cover no-repeat;
-}
-.login-content {
-  display: grid;
+  place-items: safe center;
   overflow: auto;
-  padding: 40px 10%;
+  padding: 40px 24px;
+}
+#startupStatus {
+  grid-column: 1 / -1;
+  place-self: center;
+  color: var(--muted);
 }
 .login-card {
-  align-self: safe center;
-  width: 100%;
-  max-width: 390px;
-  margin-inline: auto;
+  display: grid;
+  gap: 24px;
+  width: min(256px, 100%);
+  text-align: center;
 }
 .login-card h1 {
-  margin: 0 0 10px;
-}
-.login-intro {
-  margin: 0 0 26px;
-}
-.login-card:has(#loginOptions[hidden]) .login-intro {
-  display: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 34px;
+  font-weight: 640;
+  letter-spacing: -1.6px;
 }
 .theme-setting {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 24px;
-  padding-top: 16px;
+  margin-top: 18px;
+  padding: 14px 4px;
   border-top: 1px solid var(--edge);
-  color: var(--muted);
+  color: var(--text);
   font-size: 13px;
 }
 .theme-setting select {
@@ -95,43 +90,24 @@ body {
   padding: 5px 8px;
   background: var(--surface);
 }
-#loginScreen #loginOptions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-}
-#loginScreen #loginOptions button,
-#continueAccount {
-  width: 100%;
-  padding: 13px;
-  font-weight: 600;
-}
 #githubLogin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 12px;
+  font-weight: 600;
   color: var(--on-accent);
   border-color: var(--accent);
   background: var(--accent);
 }
-#githubLogin:hover:enabled,
-#continueAccount:hover:enabled {
+#githubLogin:hover:enabled {
   background: var(--accent-hover);
 }
 #githubLogin svg {
   width: 18px;
   height: 18px;
-  margin-right: 8px;
-  vertical-align: -4px;
   fill: currentColor;
-}
-#loginScreen #logout {
-  margin-top: 10px;
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 27px;
-  font-weight: 640;
-  letter-spacing: -1.7px;
 }
 h1 {
   font-size: clamp(25px, 3vw, 40px);
@@ -166,16 +142,21 @@ button:disabled {
   border-color: var(--accent);
 }
 #loginScreen p {
+  margin: 0;
   color: var(--muted);
 }
-#loginScreen #accountNotice {
+#loginScreen #loginNotice {
   color: var(--danger);
+}
+#cancelLogin {
+  margin-top: 12px;
 }
 #deviceCode {
   display: block;
   margin: 10px 0;
   font-size: 22px;
   letter-spacing: 2px;
+  user-select: all;
 }
 .window-drag {
   position: fixed;
@@ -2019,13 +2000,10 @@ dialog .actions {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.account-identity:has(#accountProvider:not([hidden])) p {
+.account-identity p {
   margin: 0;
   font-size: 17px;
   font-weight: 600;
-}
-#loginDock .account-identity:has(#accountProvider:not([hidden])) {
-  margin-bottom: 16px;
 }
 #accountProvider,
 .setting-value {
@@ -2039,12 +2017,6 @@ dialog .actions {
   grid-column: 1 / -1;
   color: var(--danger);
   overflow-wrap: anywhere;
-}
-#accountDialog .theme-setting {
-  grid-column: 1 / -1;
-  margin-top: 18px;
-  padding: 14px 0;
-  color: var(--text);
 }
 #accountDialog .settings-row {
   display: flex;
