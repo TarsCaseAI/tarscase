@@ -15,8 +15,10 @@ const engines = require(path.join(src, 'engines.cjs'));
 test('a custom Codex connection uses the selected endpoint and keeps existing chat bindings', { skip: process.platform !== 'win32' }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-codex-api-'));
   const store = new Workspace(root), login = new (require(path.join(src, 'codex-login.cjs')).CodexLogin)();
-  const vault = { seal: () => 'sealed-key', open: () => 'fixture-key' };
+  let apiKey = 'fixture-key';
+  const vault = { seal: () => 'sealed-key', open: () => apiKey };
   const calls = [];
+  let holdNextRequest;
   const server = http.createServer(async (req, res) => {
     if (req.url === '/v1/models') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -26,7 +28,12 @@ test('a custom Codex connection uses the selected endpoint and keeps existing ch
     const parts = [];
     for await (const chunk of req) parts.push(chunk);
     const body = JSON.parse(Buffer.concat(parts));
-    calls.push({ model: body.model, auth: req.headers.authorization });
+    calls.push({ model: body.model, auth: req.headers.authorization, at: performance.now(), input: JSON.stringify(body.input) });
+    if (holdNextRequest) {
+      holdNextRequest();
+      holdNextRequest = null;
+      return;
+    }
     const id = 'resp_fixture';
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     for (const event of [
@@ -44,6 +51,7 @@ test('a custom Codex connection uses the selected endpoint and keeps existing ch
   let task;
   t.after(async () => {
     if (task && runner.latest(task.id)?.state === 'running') await runner.stop(task.id);
+    runner.dropIdleCodex();
     server.closeAllConnections(); server.close(); login.cancelAll(); store.close();
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 8 });
   });
@@ -56,13 +64,57 @@ test('a custom Codex connection uses the selected endpoint and keeps existing ch
   await assert.rejects(login.start(store, task.id, 'key', 'fixture-key', baseUrl + '/other', vault), /绑定/);
   const catalog = await require(path.join(src, 'acp-client.cjs')).modelCatalog(engines.command(store, vault, 'codex', null, task), root);
   assert.deepEqual(catalog.models.map(m => m.id), ['fixture-first', 'fixture-second']);
-  const run = runner.submit(task.id, 'fixture request', [], randomUUID(), 'ask', { model: 'fixture-second' });
-  const until = Date.now() + 90000;
-  let row;
-  do { await delay(80); row = store.db.prepare('SELECT state, detail FROM runs WHERE id=?').get(run); }
-  while ((!row || row.state === 'running') && Date.now() < until);
-  assert.equal(row?.state, 'done', row?.detail || 'No model response');
-  assert.deepEqual(calls.at(-1), { model: 'fixture-second', auth: 'Bearer fixture-key' });
+  async function send(prompt, permission = 'ask', model = 'fixture-second') {
+    const start = performance.now();
+    const run = runner.submit(task.id, prompt, [], randomUUID(), permission, { model });
+    const pid = runner.latest(task.id).pid;
+    const until = Date.now() + 90000;
+    let row;
+    do { await delay(50); row = store.db.prepare('SELECT * FROM runs WHERE id=?').get(run); }
+    while ((!row || row.state === 'running') && Date.now() < until);
+    assert.equal(row?.state, 'done', row?.detail || 'No model response');
+    const call = calls.find(c => c.input.includes(prompt));
+    assert.equal(call?.model, model);
+    assert.equal(call.auth, 'Bearer ' + apiKey);
+    assert.equal(runner.reply(row), 'fixture response');
+    t.diagnostic(prompt + ' to first model request: ' + Math.round(call.at - start) + ' ms');
+    return { ...row, pid };
+  }
+  const first = await send('fixture first prompt');
+  const follow = await send('fixture follow-up');
+  assert.equal(follow.thread, first.thread);
+  assert.equal(follow.guard, first.guard, 'Consecutive turns should use the same guarded Codex process');
+  const changed = await send('fixture changed permission', 'full');
+  assert.notEqual(changed.guard, first.guard);
+  assert.equal(changed.thread, first.thread);
+  // Terminate only the guard this test launched, modelling an idle adapter crash.
+  assert.ok(changed.pid > 0);
+  process.kill(changed.pid);
+  const ownership = require(path.join(src, 'process-guard.cjs')).ownership;
+  const deadline = Date.now() + 10000;
+  while (ownership(changed) !== 'gone' && Date.now() < deadline) await delay(50);
+  assert.equal(ownership(changed), 'gone');
+  const recovered = await send('fixture recovered prompt', 'full');
+  assert.notEqual(recovered.guard, changed.guard);
+  assert.equal(recovered.thread, first.thread);
+  const received = new Promise(resolve => { holdNextRequest = resolve; });
+  const waiting = runner.submit(task.id, 'fixture wait for stop', [], randomUUID(), 'full', { model: 'fixture-second' });
+  assert.equal(runner.latest(task.id).guard, recovered.guard);
+  await Promise.race([received, delay(10000, null, { ref: false }).then(() => { throw Error('Missing model request'); })]);
+  await runner.stop(task.id);
+  assert.equal(runner.latest(task.id).id, waiting);
+  assert.equal(runner.latest(task.id).state, 'interrupted');
+  assert.equal(ownership(recovered), 'gone');
+  const restarted = await send('fixture after stop', 'full');
+  assert.equal(restarted.thread, first.thread);
+  assert.notEqual(restarted.guard, recovered.guard);
+  apiKey = 'rotated-fixture-key';
+  const rotated = await send('fixture after key rotation', 'full');
+  assert.equal(rotated.thread, first.thread);
+  assert.notEqual(rotated.guard, restarted.guard);
+  const switched = await send('fixture after model switch', 'full', 'fixture-first');
+  assert.equal(switched.thread, first.thread);
+  assert.notEqual(switched.guard, rotated.guard);
 });
 
 // Drive the unmodified provider runtimes against local model APIs, including a process restart.

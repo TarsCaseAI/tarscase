@@ -283,7 +283,10 @@ else {
     });
     bind('updateProject', ({ store }, id, changes) => store.updateProject(id, changes));
     bind('removeProject', ({ store }, id) => store.removeProject(id));
-    bind('archiveProject', ({ store, runner }, id) => store.archiveProject(id, task => runner.ensureSettled(task)));
+    bind('archiveProject', ({ store, runner }, id) => store.archiveProject(id, task => {
+      runner.ensureSettled(task);
+      runner.dropIdleCodex(task);
+    }));
     bind('showProject', async ({ store }, id) => {
       const error = await shell.openPath(store.project(id).folder);
       if (error) throw Error(error);
@@ -627,12 +630,14 @@ else {
     );
     bind('releaseTree', ({ store, runner }, id) => {
       runner.ensureSettled(id);
+      runner.dropIdleCodex(id);
       return store.releaseArchivedTree(id);
     });
     bind('setArchived', ({ store, runner }, task, value) => {
       if (value) runner.ensureSettled(task);
       else runner.ensureIdle(task);
       store.setArchived(task, value);
+      if (value) runner.dropIdleCodex(task);
     });
     bind('createChat', ({ store }, title, engine) =>
       store.createChat(title, engine),
@@ -722,6 +727,7 @@ else {
     );
     bind('discard', ({ store, runner }, task) => {
       runner.ensureSettled(task);
+      runner.dropIdleCodex(task);
       store.discard(task);
     });
     bind('folder', async ({ store }, id) => {

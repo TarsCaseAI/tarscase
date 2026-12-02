@@ -91,8 +91,10 @@ class AccountSpaces {
       runner.rememberBackgroundTask();
   }
   close() {
-    for (const { store } of this.open.values())
+    for (const { store, runner } of this.open.values()) {
+      runner.dropIdleCodex();
       if (store !== this.base) store.close();
+    }
   }
 }
 function endpoint(address) {

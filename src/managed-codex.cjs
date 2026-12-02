@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { Readable, Writable } = require('node:stream');
 const { ndJsonStream } = require('@agentclientprotocol/sdk');
@@ -75,12 +75,24 @@ function transport(command, cwd, fd) {
       CODEX_PATH: command.file,
       ELECTRON_RUN_AS_NODE: '1',
     },
-    stdio: ['pipe', 'pipe', fd ?? 'ignore'],
+    stdio: ['pipe', 'pipe', fd == null ? 'ignore' : 'pipe'],
+  });
+  // An adapter may serve several turns. Route diagnostics to the current run.
+  child.stderr?.on('data', chunk => {
+    if (fd != null) {
+      try { fs.writeSync(fd, chunk); } catch { /* A full log must not stop the turn. */ }
+    }
   });
   child.on('error', (error) => child.stdout.destroy(error));
   child.stdin.on('error', () => {});
   return {
     pid: child.pid,
+    alive() {
+      if (!child.pid || child.killed || child.exitCode !== null || child.signalCode || child.stdout.destroyed) return false;
+      // The OS can report the guard exited before Node has delivered its exit event.
+      try { process.kill(child.pid, 0); return true; } catch { return false; }
+    },
+    logTo: next => { fd = next; },
     stream: ndJsonStream(
       Writable.toWeb(child.stdin),
       Readable.toWeb(child.stdout),
@@ -90,6 +102,23 @@ function transport(command, cwd, fd) {
       if (child.exitCode === null && !child.signalCode) child.kill();
     },
   };
+}
+
+function sessionKeyReader(command, task, permission) {
+  const home = command.home || process.env.CODEX_HOME || path.join(require('node:os').homedir(), '.codex');
+  const stamp = file => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? null;
+  try {
+    const identity = createHash('sha256').update(JSON.stringify([
+      command.file, task.folder, home, command.baseUrl, command.key,
+      modeFor(task, permission), stamp(path.join(home, 'auth.json')),
+    ])).digest('hex');
+    return () => {
+      try {
+        return JSON.stringify([identity, stamp(path.join(home, 'config.toml')), stamp(path.join(task.folder, '.codex', 'config.toml'))]);
+      }
+      catch { return null; }
+    };
+  } catch { return null; }
 }
 
 function modeFor(task, permission) {
@@ -117,6 +146,7 @@ module.exports = {
   runtime,
   environment,
   transport,
+  sessionKeyReader,
   modeFor,
   profileHome,
   available,

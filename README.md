@@ -69,6 +69,8 @@ npm start
 
 Codex、Claude、DeepSeek 和 Kimi 的任务在执行机器上统一通过 Agent Client Protocol（ACP v1）运行。工作台内置适配器，已有任务通过原引擎的会话 ID 续聊。[ACP 会话协议](https://agentclientprotocol.com/protocol/v1/session-setup)
 
+Windows 内置 Codex 在同一对话连续发送时会复用已连接的进程。空闲 20 分钟后释放，最多保留 4 个空闲进程。更换模型设置、权限或账号配置后，下一条消息会按新配置恢复原对话。
+
 Windows x64 安装包内含 Codex 0.172.0 和独立的 ACP 适配器。在引擎设置中选择 ChatGPT 登录，或选择「自定义 API」，填写支持 Responses API 的服务地址，再输入该服务的 API Key。新对话可使用新连接，已有 Codex 对话保留原连接和线程。Claude Code 使用本机程序，可选 Claude 订阅登录或 Anthropic API Key。
 
 Windows x64 安装包内置 DeepSeek Harness 和 Kimi Code CLI。DeepSeek 官方服务只需填写 API Key，自定义端点还需填写服务地址。保存时会读取该端点的模型列表。Kimi 使用「登录 Kimi Code」在浏览器授权，升级前保存的 Kimi Code 或 Moonshot API Key 仍可使用。进入对话后，在输入框的模型菜单中选择模型及其支持的推理强度。升级前通过 Claude Code 创建的 DeepSeek 对话首次续聊时，会把已保存的提问和回复带入新的 Harness 会话。
@@ -116,7 +118,7 @@ tarscase 原创代码采用 [Apache License 2.0](LICENSE)。版权声明见 [NOT
 
 ### 发送、备份与恢复
 
-本机发送先在桌面和账号数据库记录请求。崩溃前还未启动的消息会保留在对话队列中，可以继续或撤回。换正文、附件、模型或权限须使用新请求编号。Windows 引擎进程树使用与本轮绑定的 Job Object，后台意外退出会结束整组进程。中断前可能已经写入的文件应在继续前核对。
+本机发送先在桌面和账号数据库记录请求。崩溃前还未启动的消息会保留在对话队列中，可以继续或撤回。换正文、附件、模型或权限须使用新请求编号。Windows 每轮记录实际执行进程树的 Job Object，后台意外退出会结束整组进程。中断前可能已经写入的文件应在继续前核对。
 
 在「我的机器」可以查看目录能力和引擎上次 ACP 握手的能力，也可以从最近的远程请求导出 JSON 诊断。发送端、目录和执行端使用同一请求编号。导出的字段限于阶段、时间、状态和计数。「回收工作树」仅对已归档且干净的项目任务可用。任务分支保留，恢复任务时重建工作树。
 

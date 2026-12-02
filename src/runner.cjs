@@ -6,6 +6,7 @@ const chatImages = require('./chat-images.cjs');
 const { kinds, validatePermission, readModelOptions, engineId } = require('./engines.cjs');
 const { createEngineAgent } = require('./acp-agent.cjs');
 const { AcpTurn } = require('./acp-client.cjs');
+const managedCodex = require('./managed-codex.cjs');
 const { readAnswers } = require('./questions.cjs');
 const { startChanges, finishChanges, lineCounts } = require('./turn-changes.cjs');
 const { visibleRuns, historyPrompt } = require('./conversation-fork.cjs');
@@ -33,6 +34,7 @@ class Runner {
     this.automatic = new Set();
     this.queueErrors = new Map();
     this.sessions = new Map();
+    this.idleCodex = new Map();
     this.unwritten = new Map();
     this.db = workspace.db;
     this.pair = new (require('./paired-review.cjs').PairedReview)(this);
@@ -568,6 +570,8 @@ class Runner {
     this.continueQueue(task);
   }
   pauseQueues() {
+    this.dropIdleCodex();
+    for (const session of this.sessions.values()) session.launchKey = null;
     this.handoffs.clear();
     for (const row of this.db.prepare('SELECT id FROM pending_inputs').all())
       this.slots.waiting.delete(this.slotKey(row.id));
@@ -734,6 +738,28 @@ class Runner {
     if (this.pending(task).length)
       throw Error('请先继续发送或撤回队列中的消息。');
   }
+  takeIdleCodex(task) {
+    const session = this.idleCodex.get(task);
+    if (session) {
+      this.idleCodex.delete(task);
+      clearTimeout(session.idleTimer);
+    }
+    return session;
+  }
+  dropIdleCodex(task) {
+    if (task !== undefined) this.takeIdleCodex(task)?.close();
+    else for (const id of this.idleCodex.keys()) this.dropIdleCodex(id);
+  }
+  parkCodex(task, session) {
+    if (this.idleCodex.size >= this.slots.limit) this.dropIdleCodex(this.idleCodex.keys().next().value);
+    // The durable run now owns its output and deferred questions.
+    session.bindTurn();
+    session.external.onThread = null;
+    session.external.onModel = null;
+    this.idleCodex.set(task, session);
+    session.idleTimer = setTimeout(() => this.dropIdleCodex(task), 20 * 60_000);
+    session.idleTimer.unref();
+  }
   finish(id, state, detail) {
     let row;
     try {
@@ -774,6 +800,12 @@ class Runner {
         this.unwritten.set(id, timer);
       }
       return;
+    }
+    const session = this.sessions.get(id);
+    if (session?.warm) {
+      if (row && state === 'done' && !session.cancelled && session.launchKey && this.canDispatch())
+        this.parkCodex(row.task, session);
+      else session.close();
     }
     this.sessions.delete(id);
     this.slots.release(this.slotKey(id));
@@ -839,13 +871,9 @@ class Runner {
       input || (images.length ? '请看这张图片。' : ''),
       64000,
     );
-    const guard = process.platform === 'win32' ? randomUUID() : null;
     const previous = this.latest(taskId);
     if (!options && previous?.model_options) options = JSON.parse(previous.model_options);
-    const command = {
-      ...this.command(task.engine, options?.model, task),
-      guard,
-    };
+    const command = { ...this.command(task.engine, options?.model, task) };
     if (!options && command.model) options = readModelOptions({ model: command.model });
     const thread = command.native && previous?.native_engine !== command.native
       ? null : previous?.thread ?? null;
@@ -854,7 +882,17 @@ class Runner {
     const logFile = path.join(folder, id + '.log');
     const fd = fs.openSync(logFile, 'a');
     let recorded = false;
+    let session;
     try {
+      const preparedKey = command.managed ? managedCodex.sessionKeyReader(command, task, permission) : null;
+      const launchKey = preparedKey?.();
+      session = this.takeIdleCodex(taskId);
+      if (session && (session.launchKey !== launchKey || session.sessionId !== thread ||
+          session.selection !== JSON.stringify(options) || session.connection.signal.aborted || !session.external.alive())) {
+        session.close();
+        session = null;
+      }
+      command.guard = session?.guard || (process.platform === 'win32' ? randomUUID() : null);
       const content = this.promptBlocks(prompt, id);
       const legacyHistory = command.native === 'deepseek' && this.db.prepare(
         "SELECT 1 FROM runs WHERE task=? AND native_engine IS NULL AND state='done' LIMIT 1"
@@ -889,7 +927,7 @@ class Runner {
             Date.now(),
             thread,
             options && JSON.stringify(options),
-            guard,
+            command.guard,
             command.native || null,
           );
         this.db.exec('COMMIT');
@@ -917,18 +955,7 @@ class Runner {
           throw error;
         }
       };
-      let adapter;
-      if (command.managed || command.native) {
-        const io = command.native
-          ? require('./native-agents.cjs').transport(command, task, permission, fd)
-          : require('./managed-codex.cjs').transport(command, task.folder, fd);
-        adapter = { ...io, thread, onThread, onModel };
-      } else {
-        adapter = createEngineAgent({ command, task, thread, fd, onSpawn, onThread, onModel });
-      }
-      if (adapter.pid) onSpawn(adapter.pid);
-      const session = new AcpTurn(
-        adapter,
+      const handlers = [
         this.messageWriter(id),
         (update) => this.recordTool(id, update),
         (caps) =>
@@ -937,13 +964,35 @@ class Runner {
             JSON.stringify(caps),
           ),
         (input) => this.applySteer(id, input),
-      );
+      ];
+      if (session) {
+        session.external.logTo(fd);
+        session.bindTurn(...handlers);
+      } else {
+        let adapter;
+        if (command.managed || command.native) {
+          const io = command.native
+            ? require('./native-agents.cjs').transport(command, task, permission, fd)
+            : managedCodex.transport(command, task.folder, fd);
+          adapter = { ...io, thread, onThread, onModel };
+        } else {
+          adapter = createEngineAgent({ command, task, thread, fd, onSpawn, onThread, onModel });
+        }
+        session = new AcpTurn(adapter, ...handlers);
+        session.launchKey = launchKey;
+        session.preparedKey = preparedKey;
+        session.guard = command.guard;
+        if (!session.external && adapter.pid) onSpawn(adapter.pid);
+      }
+      if (session.external?.pid) onSpawn(session.external.pid);
       this.sessions.set(id, session);
       this.automatic.add(id);
       this.runTurn(id, task, () =>
         session.run(task, !!thread, content, permission, options),
       ).then(
         (reason) => {
+          session.selection = JSON.stringify(options);
+          session.external?.logTo?.(null);
           fs.closeSync(fd);
           this.finish(
             id,
@@ -952,11 +1001,14 @@ class Runner {
           );
         },
         (error) => {
+          session.external?.logTo?.(null);
           fs.closeSync(fd);
           this.finish(id, 'failed', error.message);
         },
       );
     } catch (error) {
+      session?.external?.logTo?.(null);
+      session?.close();
       fs.closeSync(fd);
       if (recorded) this.finish(id, 'failed', error.message);
       throw error;

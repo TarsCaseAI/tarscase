@@ -35,10 +35,17 @@ async function queueFixture(t, native) {
       acknowledge = () => client.notify('_lody/session/steer_applied', { sessionId: task, steerId: params.steerId });
       return { outcome: 'injected' };
     });
-  t.mock.method(managed, 'transport', () => ({ stream: adapter, close() {} }));
+  const processes = [];
+  t.mock.method(managed, 'transport', () => {
+    const child = { stream: adapter, closed: false, logTo() {},
+      alive: () => !child.closed, close: () => { child.closed = true; } };
+    processes.push(child);
+    return child;
+  });
   const runner = new Runner(store, () => ({ managed: true }));
   t.after(async () => {
     if (runner.sessions.size) await runner.stop(task);
+    runner.dropIdleCodex();
     store.close();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   });
@@ -46,9 +53,33 @@ async function queueFixture(t, native) {
     runner.submit(task, text, images, undefined, permission, options);
   const run = send('first');
   await until(() => prompts.length === 1);
-  return { runner, task, run, send, prompts, requests, store,
+  return { runner, task, run, send, prompts, requests, store, processes, finish: () => finish(),
     ack: () => acknowledge() };
 }
+
+test('a queued follow-up reuses Codex and idle collection only counts time after the latest turn', async t => {
+  const { runner, task, send, prompts, processes, finish } = await queueFixture(t, true);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  send('queued follow-up');
+  finish();
+  await until(() => prompts.length === 2);
+  t.mock.timers.tick(21 * 60_000);
+  assert.equal(processes.length, 1);
+  assert.equal(processes[0].closed, false);
+  finish();
+  await until(() => runner.latest(task).state === 'done');
+  t.mock.timers.tick(19 * 60_000);
+  assert.equal(processes[0].closed, false);
+  t.mock.timers.tick(60_000);
+  assert.equal(processes[0].closed, true);
+  send('after idle collection');
+  await until(() => prompts.length === 3);
+  assert.equal(processes.length, 2);
+  finish();
+  await until(() => runner.latest(task).state === 'done');
+  runner.pauseQueues();
+  assert.equal(processes[1].closed, true);
+});
 
 async function until(check) {
   const deadline = Date.now() + 5000;

@@ -97,12 +97,9 @@ async function modelCatalog(command, cwd) {
 class AcpTurn {
   constructor(adapter, onText, onTool = () => {}, onCapabilities = () => {}, onSteerApplied = () => {}) {
     this.external = adapter.stream ? adapter : null;
-    this.onTool = onTool;
-    this.onCapabilities = onCapabilities;
-    this.lastEvent = Date.now();
+    this.bindTurn(onText, onTool, onCapabilities, onSteerApplied);
     this.pending = new Map();
     this.questions = new Map();
-    this.deferredQuestions = [];
     this.steerRequests = new Set();
     this.cancelled = false;
     this.connection = client({ name: 'tarscase' })
@@ -111,8 +108,8 @@ class AcpTurn {
         this.requestPermission(context),
       )
       .onNotification('_lody/session/steer_applied', params => params, ({ params }) => {
-        if (this.nativeSteer && params?.sessionId === this.sessionId && typeof params.steerId === 'string')
-          onSteerApplied(params.steerId);
+        if (!this.warm && !this.closed && this.nativeSteer && params?.sessionId === this.sessionId && typeof params.steerId === 'string')
+          this.onSteerApplied(params.steerId);
       })
       .onNotification('session/update', ({ params }) => {
         const update = params.update;
@@ -126,20 +123,35 @@ class AcpTurn {
           const text = update.title === 'Answer not sent'
             ? '这次回答未送达。请在对话中重新发送。'
             : [update.title, update.description].filter(Boolean).join('\n');
-          onText(randomUUID(), text, 'commentary');
+          this.onText(randomUUID(), text, 'commentary');
         }
         if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate))
-          onTool(update);
+          this.onTool(update);
         if (
           update.sessionUpdate === 'agent_message_chunk' &&
           update.content.type === 'text'
         ) {
           const phase = update._meta?.lody?.messagePhase;
           const group = phase === 'commentary' || phase === 'final_answer' ? phase : 'reply';
-          onText(update.messageId || group, update.content.text, phase);
+          this.onText(update.messageId || group, update.content.text, phase);
         }
       })
       .connect(this.external?.stream || adapter);
+  }
+  bindTurn(onText, onTool, onCapabilities, onSteerApplied) {
+    this.onText = onText;
+    this.onTool = onTool;
+    this.onCapabilities = onCapabilities;
+    this.onSteerApplied = onSteerApplied;
+    this.lastEvent = Date.now();
+    this.deferredQuestions = [];
+  }
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.warm = false;
+    this.connection.close();
+    this.external?.close();
   }
   get approval() {
     return this.pending.values().next().value?.view;
@@ -176,7 +188,7 @@ class AcpTurn {
   }
   requestPermission({ params, signal }) {
     const cancelled = { outcome: { outcome: 'cancelled' } };
-    if (this.cancelled || signal.aborted || params.sessionId !== this.sessionId)
+    if (this.warm || this.closed || this.cancelled || signal.aborted || params.sessionId !== this.sessionId)
       return cancelled;
     const allow = params.options.find((o) => o.kind === 'allow_once');
     const reject = params.options.find((o) => o.kind === 'reject_once');
@@ -263,109 +275,122 @@ class AcpTurn {
       this.steerRequests.delete(request);
     }
   }
-  async run(task, resume, prompt, permission, options) {
+  checkPrompt(prompt) {
+    if (prompt.some(p => p.type === 'image') && !this.supportsImages) throw Error('引擎不支持图片。');
+  }
+  async prepare(task, resume, prompt, permission, options) {
     const agent = this.connection.agent;
-    try {
-      const caps = await initialize(agent, this.external && !this.external.native
-        ? { elicitation: { form: {} }, session: { notices: {} } } : {});
-      const steer = caps?._meta?.lody?.steering;
-      this.nativeSteer = steer?.version === 1 && steer.transport === 'request' &&
-        steer.upstreamTurn === 'same' && steer.configPolicy === 'active';
-      this.supportsImages = !!caps?.promptCapabilities?.image;
-      this.permission = permission;
-      this.onCapabilities({
-        protocol: PROTOCOL_VERSION,
-        image: !!caps?.promptCapabilities?.image,
-        resume: !!caps?.sessionCapabilities?.resume,
-        models: !!this.external || !!caps?._meta?.tarscase?.modelCatalog,
-      });
-      if (this.cancelled) return 'cancelled';
-      if (
-        prompt.some((p) => p.type === 'image') &&
-        !caps?.promptCapabilities?.image
-      )
-        throw Error('引擎不支持图片。');
-      const params = { cwd: task.folder, mcpServers: [] };
-      const native = this.external?.native;
-      if (this.external && !native && options?.model) {
-        params._meta = {
-          lody: {
-            sessionConfig: {
-              version: 1,
-              modelId: options.model,
-              configOptionValues: {
-                ...(options.effort && { reasoning_effort: options.effort }),
-              },
+    const caps = await initialize(agent, this.external && !this.external.native
+      ? { elicitation: { form: {} }, session: { notices: {} } } : {});
+    const steer = caps?._meta?.lody?.steering;
+    this.nativeSteer = steer?.version === 1 && steer.transport === 'request' &&
+      steer.upstreamTurn === 'same' && steer.configPolicy === 'active';
+    this.supportsImages = !!caps?.promptCapabilities?.image;
+    this.closeNativeSession = this.external?.native && caps?.sessionCapabilities?.close;
+    this.onCapabilities({
+      protocol: PROTOCOL_VERSION,
+      image: !!caps?.promptCapabilities?.image,
+      resume: !!caps?.sessionCapabilities?.resume,
+      models: !!this.external || !!caps?._meta?.tarscase?.modelCatalog,
+    });
+    if (this.cancelled) return;
+    this.checkPrompt(prompt);
+    const params = { cwd: task.folder, mcpServers: [] };
+    const native = this.external?.native;
+    if (this.external && !native && options?.model) {
+      params._meta = {
+        lody: {
+          sessionConfig: {
+            version: 1,
+            modelId: options.model,
+            configOptionValues: {
+              ...(options.effort && { reasoning_effort: options.effort }),
             },
           },
-        };
-      }
-      let session;
-      if (resume) {
-        if (!caps?.sessionCapabilities?.resume)
-          throw Error('引擎不支持恢复已有会话。');
-        this.sessionId = this.external?.thread || task.id;
-        session = await agent.request('session/resume', {
-          ...params,
-          sessionId: this.sessionId,
-        });
-      } else {
-        session = await agent.request('session/new', params);
-        this.sessionId = session.sessionId;
-        this.external?.onThread(this.sessionId);
-      }
-      if (this.external && !options?.model)
-        this.external.onModel?.(session.configOptions?.find(option => option.id === 'model')?.currentValue);
-      if ((permission || this.external) && native !== 'deepseek')
-        await agent.request('session/set_mode', {
-          sessionId: this.sessionId,
-          modeId: native === 'kimi'
-            ? ({ ask: 'default', auto: 'yolo', full: 'auto' }[permission] || 'default')
-            : this.external
-            ? managedCodex.modeFor(task, permission)
-            : permission,
-        });
-      let config = session.configOptions || [];
-      if (this.external && options) {
-        for (const [id, value] of [
-          ['model', options.model],
-          [native === 'kimi' ? 'thinking' : 'reasoning_effort', options.effort],
-          ['fast-mode', options.tier],
-        ]) {
-          if (!value) continue;
-          const entry = config.find((o) => o.id === id);
-          let selected = value;
-          if (id === 'model' && native === 'kimi' && !this.external.kimiLogin) continue;
-          if (id === 'model' && native === 'deepseek') selected = JSON.stringify(['deepseek-official', value]);
-          if (id === 'fast-mode') {
-            const fast = value === 'fast' || value === 'priority';
-            if (!entry && !fast) continue;
-            selected =
-              entry?.type === 'boolean'
-                ? fast
-                : fast
-                  ? entry?.options?.some((o) => o.value === 'fast')
-                    ? 'fast'
-                    : 'on'
-                  : 'off';
-          }
-          if (entry?.currentValue === selected) continue;
-          const result = await agent.request('session/set_config_option', {
-            sessionId: this.sessionId,
-            configId: id,
-            value: selected,
-            ...(entry?.type === 'boolean' && { type: 'boolean' }),
-          });
-          config = result.configOptions;
-        }
-      }
-      if (this.cancelled) return 'cancelled';
-      const value = id => config.find(entry => entry.id === id)?.currentValue;
-      this.activeOptions = {
-        model: options?.model || value('model'),
-        effort: options?.effort || value(native === 'kimi' ? 'thinking' : 'reasoning_effort'),
-        tier: options?.tier || (['on', 'fast', true].includes(value('fast-mode')) ? 'priority' : 'default'),
+        },
       };
+    }
+    let session;
+    if (resume) {
+      if (!caps?.sessionCapabilities?.resume)
+        throw Error('引擎不支持恢复已有会话。');
+      this.sessionId = this.external?.thread || task.id;
+      session = await agent.request('session/resume', {
+        ...params,
+        sessionId: this.sessionId,
+      });
+    } else {
+      session = await agent.request('session/new', params);
+      this.sessionId = session.sessionId;
+      this.external?.onThread(this.sessionId);
+    }
+    if (this.external && !options?.model)
+      this.external.onModel?.(session.configOptions?.find(option => option.id === 'model')?.currentValue);
+    if ((permission || this.external) && native !== 'deepseek')
+      await agent.request('session/set_mode', {
+        sessionId: this.sessionId,
+        modeId: native === 'kimi'
+          ? ({ ask: 'default', auto: 'yolo', full: 'auto' }[permission] || 'default')
+          : this.external
+          ? managedCodex.modeFor(task, permission)
+          : permission,
+      });
+    let config = session.configOptions || [];
+    if (this.external && options) {
+      for (const [id, value] of [
+        ['model', options.model],
+        [native === 'kimi' ? 'thinking' : 'reasoning_effort', options.effort],
+        ['fast-mode', options.tier],
+      ]) {
+        if (!value) continue;
+        const entry = config.find((o) => o.id === id);
+        let selected = value;
+        if (id === 'model' && native === 'kimi' && !this.external.kimiLogin) continue;
+        if (id === 'model' && native === 'deepseek') selected = JSON.stringify(['deepseek-official', value]);
+        if (id === 'fast-mode') {
+          const fast = value === 'fast' || value === 'priority';
+          if (!entry && !fast) continue;
+          selected =
+            entry?.type === 'boolean'
+              ? fast
+              : fast
+                ? entry?.options?.some((o) => o.value === 'fast')
+                  ? 'fast'
+                  : 'on'
+                : 'off';
+        }
+        if (entry?.currentValue === selected) continue;
+        const result = await agent.request('session/set_config_option', {
+          sessionId: this.sessionId,
+          configId: id,
+          value: selected,
+          ...(entry?.type === 'boolean' && { type: 'boolean' }),
+        });
+        config = result.configOptions;
+      }
+    }
+    if (this.cancelled) return;
+    const value = id => config.find(entry => entry.id === id)?.currentValue;
+    this.activeOptions = {
+      model: options?.model || value('model'),
+      effort: options?.effort || value(native === 'kimi' ? 'thinking' : 'reasoning_effort'),
+      tier: options?.tier || (['on', 'fast', true].includes(value('fast-mode')) ? 'priority' : 'default'),
+    };
+  }
+  async run(task, resume, prompt, permission, options) {
+    const agent = this.connection.agent;
+    let completed = false;
+    try {
+      this.permission = permission;
+      if (this.warm) this.checkPrompt(prompt);
+      else {
+        await this.prepare(task, resume, prompt, permission, options);
+        // Codex can create its profile config during the initial handshake.
+        if (this.launchKey && this.preparedKey) this.launchKey = this.preparedKey();
+        this.preparedKey = null;
+      }
+      this.warm = false;
+      if (this.cancelled) return 'cancelled';
       this.prompting = true;
       const result = await agent.request('session/prompt', {
         sessionId: this.sessionId,
@@ -373,10 +398,11 @@ class AcpTurn {
         ...(!this.external &&
           options && { _meta: { tarscase: { modelOptions: options } } }),
       });
-      if (native && caps?.sessionCapabilities?.close && !this.cancelled) {
+      if (this.closeNativeSession && !this.cancelled) {
         // Wait for native conversation writes before terminating this turn's process.
         await agent.request('session/close', { sessionId: this.sessionId }, { signal: AbortSignal.timeout(10000) });
       }
+      completed = result.stopReason === 'end_turn';
       return result.stopReason;
     } catch (error) {
       if (this.cancelled) return 'cancelled';
@@ -387,8 +413,8 @@ class AcpTurn {
       if (this.steerRequests.size) await Promise.allSettled(this.steerRequests);
       for (const request of this.pending.values()) request.abort();
       for (const request of this.questions.values()) request.abort();
-      this.connection.close();
-      this.external?.close();
+      this.warm = !!(this.launchKey && completed && !this.cancelled && this.external.alive?.());
+      if (!this.warm) this.close();
     }
   }
   cancel() {
