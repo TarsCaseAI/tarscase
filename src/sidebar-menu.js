@@ -47,7 +47,7 @@ const sidebarMenu = (() => {
     });
   }
   async function refresh() {
-    if (!remoteView) return listTasks(task?.id, project?.id);
+    if (!remoteView) return listTasks(task?.id);
     const nav = await api.navigation(archivedOnly);
     projects = nav.projects;
     chats = nav.chats;

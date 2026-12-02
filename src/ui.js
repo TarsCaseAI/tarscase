@@ -30,6 +30,7 @@ let projects = [];
 let chats = [];
 let draftKey = 'new:chat';
 const lastUsedTarget = Symbol('last used target');
+let projectGitSelected = false;
 let navigationVersion = 0;
 const collapsedProjects = new Set();
 const basename = (folder) => folder.split(/[\\/]/).pop() || folder;
@@ -365,17 +366,21 @@ async function listTurns(more = false) {
   if (next) $('turns').append(new Option('加载更早的轮次…', 'more'));
   if (selectedRun) $('turns').value = selectedRun;
 }
-async function listTasks(wanted = null, projectId = project?.id, submission = null) {
+async function listTasks(wanted = null, projectId, submission = null) {
   const version = ++navigationVersion;
-  const navigation = await api.navigation(archivedOnly, projectId === lastUsedTarget);
+  const restoreTarget = projectId === lastUsedTarget;
+  // A remembered send destination can prefill the composer without opening the repository.
+  const selectProjectGit = projectId === undefined ? projectGitSelected : !restoreTarget;
+  if (projectId === undefined) projectId = project?.id;
+  const navigation = await api.navigation(archivedOnly, restoreTarget);
   if (version !== navigationVersion) return;
   remoteView = null;
   projects = navigation.projects;
   chats = navigation.chats;
   showMachineName(navigation.machineName);
   const target = navigation.newChatTarget;
-  if (target?.device) return showRemote(target.device, target.group);
-  if (projectId === lastUsedTarget) projectId = target?.project;
+  if (target?.device) return showRemote(target.device, target.group, null, false);
+  if (restoreTarget) projectId = target?.project;
   $('remoteActivity').hidden = true;
   document.querySelector('.composer-dock').classList.remove('remote');
   for (const id of ['remoteFeedback', 'remoteEngineChip', 'remoteProjectChip', 'remoteBranchChip']) $(id).hidden = true;
@@ -436,10 +441,11 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
     queueTask = task?.id;
   }
 
+  projectGitSelected = !!project && (selectProjectGit || !!task?.project);
   gitSidebar.select(
     task?.project
       ? { type: 'task', id: task.id }
-      : project
+      : projectGitSelected
         ? { type: 'project', id: project.id }
         : null,
     task
@@ -545,7 +551,7 @@ function selectDraft(key, submission) {
   questionView.render(null);
   chatImages.select(key);
 }
-function showRemote(device, group = deviceSettings.ordinary, remoteTask = null) {
+function showRemote(device, group = deviceSettings.ordinary, remoteTask = null, selectProjectGit = true) {
   ++navigationVersion;
   const key = ['remote', device.id, group.id, remoteTask?.id || 'new'].join('/');
   selectDraft(key);
@@ -582,7 +588,7 @@ function showRemote(device, group = deviceSettings.ordinary, remoteTask = null) 
   $('detailTitle').textContent = $('detailTitle').title = remoteTask?.title || '';
   $('detailTitle').classList.remove('running');
   deviceSettings.updateDevice(remoteView, device);
-  const git = group.id !== deviceSettings.general &&
+  const git = selectProjectGit && group.id !== deviceSettings.general &&
     { device: device.id, type: remoteTask ? 'task' : 'project', id: remoteTask?.id || group.id };
   gitSidebar.select(git, remoteView.name + ' · ' + (remoteTask?.title || group.name) + ' · 只读');
   $('chat').hidden = false;

@@ -584,17 +584,22 @@ const gitSidebar = (() => {
     $('gitWrite').hidden = $('showHistory').hidden = !!scope?.device;
     $('openGitIn').hidden = !scope || !!scope.device;
     document.querySelector('.publish-actions').hidden = !!scope?.device;
-    $('gitHint').textContent = scope ? '正在读取 Git 状态…' : '未选择 Git 项目';
+    $('gitHint').textContent = '正在读取 Git 状态…';
     $('gitHint').hidden = !!view;
     $('refreshGit').disabled = !scope;
-    $('gitPanel').hidden = !visible;
-    $('toggleGit').setAttribute('aria-expanded', String(visible));
+    renderVisibility();
     refresh();
   }
-  function toggle(open) {
-    visible = open;
+  function renderVisibility() {
+    const open = !!scope && visible;
+    $('toggleGit').hidden = !scope;
     $('gitPanel').hidden = !open;
     $('toggleGit').setAttribute('aria-expanded', String(open));
+  }
+  function toggle(open) {
+    if (!scope) return;
+    visible = open;
+    renderVisibility();
     if (open) refresh();
     else {
       reads++;

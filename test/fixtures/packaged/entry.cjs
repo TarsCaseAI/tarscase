@@ -157,6 +157,7 @@ app.on('browser-window-created', (_, win) =>
     primaryWindow = win;
     const js = (code) => win.webContents.executeJavaScript(code);
     let phase = 'start';
+    const gitVisibility = () => js("[$('toggleGit').checkVisibility(), $('gitPanel').checkVisibility()]");
     const wait = async (name, op) => {
       phase = name;
       for (let i = 0; i < 600; i++) {
@@ -183,6 +184,7 @@ app.on('browser-window-created', (_, win) =>
       if (!legacyPeer) {
         assert.equal(await js("$('engineSettings').open"), false);
         if (!fs.existsSync(file('closed'))) {
+          assert.deepEqual(await gitVisibility(), [false, false], 'ordinary new conversation');
           await js("$('prompt').value='configure first message'; controls(); $('composer').requestSubmit()");
           await wait('first message requests an engine', () => js("!busy && $('engineSettings').open"));
           assert.equal(await js("$('prompt').value"), 'configure first message');
@@ -289,6 +291,7 @@ app.on('browser-window-created', (_, win) =>
         );
         if (!process.env.TARSCASE_PEER_ASAR) {
           await wait('read-only remote worktree', () => js("$('workingFiles').textContent.includes('peer.txt') && $('gitScope').textContent.includes('B')"));
+          assert.deepEqual(await gitVisibility(), [true, true], 'explicit remote worktree');
           assert.match(await js("$('gitUpstream').textContent"), /feature\/remote-start/);
           assert.ok(await js("!$('pushBranch').checkVisibility() && !$('gitWrite').checkVisibility() && !$('showHistory').checkVisibility() && !$('workingFiles').querySelector('[data-index-action]')"));
           await js("$('workingFiles').querySelector('.git-file-name').click()");
@@ -323,6 +326,7 @@ app.on('browser-window-created', (_, win) =>
         await js("$('newTask').click()");
         await wait('new chat after an accepted remote start', () => js('!busy && !task && !remoteView?.task'));
         assert.deepEqual(await js('remoteView && ({ device: remoteView.device, project: remoteView.group.id })'), lastRemote);
+        assert.deepEqual(await gitVisibility(), [false, false], 'remembered remote destination');
         assert.equal(await js("$('prompt').value"), 'draft after restart');
         const reloaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
         win.webContents.reload();
@@ -345,6 +349,7 @@ app.on('browser-window-created', (_, win) =>
         await wait('recovered local chat', () =>
           js("!busy && !!task && task.title==='local composer receipt'"),
         );
+        assert.deepEqual(await gitVisibility(), [false, false], 'ordinary existing conversation');
         assert.equal(
           await js('api.history(task.id).then(rows=>rows[0].id)'),
           fs.readFileSync(file('local-lost'), 'utf8'),
@@ -400,7 +405,14 @@ app.on('browser-window-created', (_, win) =>
         const note = path.join(gitTask.folder, 'note.txt');
         fs.writeFileSync(note, 'from the Git panel');
         await js('listTasks(' + tid + ', ' + JSON.stringify(gitTask.project) + ')');
-        await js("if ($('gitPanel').hidden) $('toggleGit').click()");
+        assert.deepEqual(await gitVisibility(), [true, true], 'explicit local worktree');
+        await js("$('closeGit').click()");
+        assert.deepEqual(await gitVisibility(), [true, false], 'collapsed worktree');
+        await js('listTasks(null, null)');
+        assert.deepEqual(await gitVisibility(), [false, false]);
+        await js('listTasks(' + tid + ', ' + JSON.stringify(gitTask.project) + ')');
+        assert.deepEqual(await gitVisibility(), [true, false], 'worktree stays collapsed when revisited');
+        await js("$('toggleGit').click()");
         await wait('local editable Git panel', () => js("!busy && !$('gitWrite').disabled && $('workingFiles').textContent.includes('note.txt')"));
         assert.ok(await js("$('review').checkVisibility() && $('updateTask').checkVisibility()"));
         await js("$('openGitIn').click()");
@@ -553,6 +565,12 @@ app.on('browser-window-created', (_, win) =>
         await wait('browsing ordinary chat', () => js('!busy && !project && !remoteView'));
         await js("$('newTask').click()");
         await wait('returning to the last submitted local project', () => js(`!busy && project?.id === ${JSON.stringify(gitTask.project)}`));
+        assert.deepEqual(await gitVisibility(), [false, false], 'remembered local destination');
+        await js('listTasks()');
+        assert.deepEqual(await gitVisibility(), [false, false], 'refresh preserves the current draft');
+        await js("$('projects').querySelector('.project-compose[title]').click()");
+        await wait('explicitly selected local repository', () => js("!busy && $('gitPanel').checkVisibility()"));
+        assert.deepEqual(await gitVisibility(), [true, true]);
         await js("$('prompt').value='private to first account'; $('prompt').dispatchEvent(new Event('input')); $('accountMenu').click(); $('logout').click()");
         await wait('signed out', () =>
           js("!!$('githubLogin') && $('githubLogin').checkVisibility() && !$('workspaceMain').checkVisibility()").catch(() => false),
@@ -632,6 +650,7 @@ app.on('browser-window-created', (_, win) =>
         "[...$('deviceList').querySelectorAll('button')].find(b=>b.textContent==='新建任务').click()",
       );
       await wait('remote main composer', () => js("!!remoteView && $('prompt').checkVisibility() && !$('machineSettings').open && !busy"));
+      assert.deepEqual(await gitVisibility(), [false, false], 'ordinary remote conversation');
       await js("$('prompt').value='remote draft'; $('prompt').dispatchEvent(new Event('input')); $('newTask').click()");
       await wait('local new conversation', () => js("!busy && !remoteView"));
       assert.equal(await js("$('prompt').value"), 'remote draft');
@@ -645,6 +664,7 @@ app.on('browser-window-created', (_, win) =>
         const changeProject = index => js("$('remoteProject').selectedIndex=" + index + ";$('remoteProject').dispatchEvent(new Event('change'))");
         await changeProject(1);
         await wait('remote project', () => js("!busy && remoteView.group.name==='peer-project'"));
+        assert.deepEqual(await gitVisibility(), [true, true], 'explicit remote repository');
         assert.equal(await js("$('prompt').value"), 'local draft');
         await js("$('prompt').value='project draft'; $('prompt').dispatchEvent(new Event('input'))");
         await changeProject(0);
