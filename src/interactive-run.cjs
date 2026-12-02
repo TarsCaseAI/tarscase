@@ -56,6 +56,7 @@ class InteractiveRun {
     const { id, method, params } = event;
     if (id != null) return this.codexRequest(id, method, params);
     if (params?.threadId && params.threadId !== this.threadId) return;
+    if (method === 'turn/plan/updated') this.record({ type: method, params });
     if (method === 'item/started' || method === 'item/completed')
       this.record({ type: method.replace('/', '.'), item: params.item });
     if (

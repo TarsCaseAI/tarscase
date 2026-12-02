@@ -11,7 +11,7 @@ const gitSidebar = (() => {
     historyVersion = 0,
     historyCount = 0,
     loading = false;
-  const limits = { working: 60, staged: 60 };
+  const limits = { working: 60, staged: 60, conflict: 60 };
   let publishDraft,
     previewNumber = 0;
 
@@ -40,6 +40,9 @@ const gitSidebar = (() => {
     }
     $('commitIndex').disabled =
       disabled || !$('gitMessage').value.trim() || !view?.files.some((f) => f.staged);
+    $('commitPush').disabled = $('commitIndex').disabled || view?.version.branch === '(detached)';
+    $('fetchBranch').disabled = disabled;
+    $('pullBranch').disabled = disabled || !view?.upstream;
     for (const id of ['pushBranch', 'createPr'])
       $(id).disabled = disabled || view?.version.branch === '(detached)';
   }
@@ -71,39 +74,110 @@ const gitSidebar = (() => {
   function changeIndex(path, stage) {
     mutate((target, version) => api.changeIndex(target, version, path, stage));
   }
-  function indexButton(text, title, path, stage) {
-    const b = button(text, title, () => changeIndex(path, stage));
+  function actionButton(icon, title, click) {
+    const b = button('', title, (event) => {
+      event.preventDefault();
+      click();
+    });
+    b.className = 'git-action';
     b.dataset.indexAction = '';
     b.disabled = locked || !view?.editable;
+    b.append(uiIcon(icon));
     return b;
   }
+  async function discard(file, count) {
+    const name = file?.path.split('/').pop();
+    const copy = !file
+      ? {
+          title: '放弃全部未暂存的改动？',
+          detail: count + ' 个文件的未暂存改动将被还原，其中未跟踪的文件会被永久删除。此操作无法撤销。',
+          accept: '全部放弃',
+        }
+      : file.xy === '??'
+        ? { title: '删除「' + name + '」？', detail: '这个未跟踪的文件将被永久删除。此操作无法撤销。', accept: '删除' }
+        : file.xy[1] === 'D'
+          ? { title: '恢复「' + name + '」？', detail: '文件将恢复为暂存区中的版本。此操作无法撤销。', accept: '恢复' }
+          : { title: '放弃对「' + name + '」的改动？', detail: '未暂存的改动将被还原。此操作无法撤销。', accept: '放弃改动' };
+    mutate(async (target, version) => {
+      const path = file?.path ?? null;
+      const stamp = await api.previewDiscard(target, version, path);
+      if (target !== scope || !await confirmAction({ ...copy, subject: path })) return;
+      if (target === scope) await api.discardChanges(target, version, path, stamp);
+    });
+  }
+  let editors = [],
+    editorsLoaded = false;
+  function loadEditors() {
+    api.editors().then((list) => {
+      editors = list;
+      editorsLoaded = true;
+    }, () => {});
+  }
+  function openEntries(file) {
+    const target = scope;
+    return [
+      ...editors.map((editor) => [
+        '在 ' + editor.name + ' 中打开',
+        'code',
+        () => api.openIn(target, editor.id, file),
+      ]),
+      [file == null ? '在资源管理器中打开' : '在资源管理器中显示', 'folder-open', () => api.openIn(target, 'explorer', file)],
+    ];
+  }
   function files(group, stage) {
-    const entries = view.files.filter((f) => f[group]);
+    const conflictGroup = group === 'conflict';
+    const entries = view.files.filter(f => conflictGroup ? f.conflict : f[group] && !f.conflict);
+    if (conflictGroup) $('conflictGroup').hidden = !entries.length;
     const container = $(group + 'Files');
-    $(group + 'Summary').textContent =
-      (stage ? '未暂存' : '已暂存') + ' · ' + entries.length;
+    const summary = $(group + 'Summary');
+    const label = document.createElement('span');
+    label.textContent = conflictGroup ? '冲突' : stage ? '未暂存' : '已暂存';
+    const count = document.createElement('span');
+    count.className = 'git-count';
+    count.textContent = entries.length;
+    const actions = document.createElement('span');
+    actions.className = 'git-actions';
+    summary.replaceChildren(label, count, actions);
     container.replaceChildren();
     if (!entries.length) return;
-    const all = stage ? '全部暂存' : '全部取消暂存';
-    const bulk = indexButton(all, all, null, stage);
-    bulk.className = 'git-bulk';
-    if (!scope.device) container.append(bulk);
+    if (!scope.device && !conflictGroup) {
+      if (stage)
+        actions.append(actionButton('undo', '放弃全部未暂存的改动', () => discard(null, entries.length)));
+      if (!view.files.some(f => f.conflict)) actions.append(
+        stage
+          ? actionButton('plus', '全部暂存', () => changeIndex(null, true))
+          : actionButton('minus', '全部取消暂存', () => changeIndex(null, false)),
+      );
+    }
     for (const f of entries.slice(0, limits[group])) {
       const row = document.createElement('div');
       row.className = 'git-file';
       const code = document.createElement('span');
       code.className = 'git-code';
-      code.textContent = f.conflict ? 'U' : f.xy[stage ? 1 : 0];
+      code.textContent = code.dataset.status = f.conflict ? 'U' : f.xy[stage ? 1 : 0];
       const name = button(
         f.original ? f.original + ' → ' + f.path : f.path,
         '查看' + (stage ? '未暂存' : '已暂存') + '差异 ' + f.path,
-        () => preview(f.path, group),
+        () => preview(f.path, conflictGroup ? 'working' : group),
       );
       name.className = 'git-file-name';
       name.title = name.textContent;
-      const op = stage ? '暂存 ' : '取消暂存 ';
       row.append(code, name);
-      if (!scope.device) row.append(indexButton(stage ? '＋' : '−', op + f.path, f.path, stage));
+      if (!scope.device) {
+        sidebarMenu.attach(row, () => openEntries(f.path));
+        const tools = document.createElement('span');
+        tools.className = 'git-actions';
+        if (stage && !f.conflict)
+          tools.append(
+            actionButton(f.xy === '??' ? 'trash' : 'undo', (f.xy === '??' ? '删除 ' : '放弃改动 ') + f.path, () => discard(f)),
+          );
+        tools.append(
+          stage
+            ? actionButton('plus', (conflictGroup ? '标记已解决 ' : '暂存 ') + f.path, () => changeIndex(f.path, true))
+            : actionButton('minus', '取消暂存 ' + f.path, () => changeIndex(f.path, false)),
+        );
+        row.append(tools);
+      }
       container.append(row);
     }
     if (entries.length > limits[group]) {
@@ -221,25 +295,26 @@ const gitSidebar = (() => {
   $('filePreview').onclose = () => {
     if (!$('filePreview').open) previewNumber++;
   };
-  async function openPublish(pr) {
+  async function openPublish(pr, commitMessage = null) {
     if (!view || !scope || scope.device || locked) return;
     const draft = {
       scope,
       version: view.version,
       pr,
+      commitMessage,
       remotes: [],
       target: view.target,
     };
     publishDraft = draft;
-    $('publishTitle').textContent = pr ? '创建 GitHub PR' : '推送分支';
+    $('publishTitle').textContent = pr ? '创建 GitHub PR' : commitMessage ? '提交并推送' : '推送分支';
     $('publishHead').textContent =
-      view.branch + ' · ' + view.version.head.slice(0, 8);
+      view.branch + ' · ' + (commitMessage || view.version.head.slice(0, 8));
     $('publishRemote').replaceChildren();
     $('prFields').hidden = !pr;
     $('prTitle').value = scope.type === 'task' ? task.title : '';
     $('prBody').value = '';
     $('prBase').value = '';
-    $('submitPublish').textContent = pr ? '创建 PR' : '推送';
+    $('submitPublish').textContent = pr ? '创建 PR' : commitMessage ? '提交并推送' : '推送';
     $('submitPublish').hidden = false;
     $('submitPublish').disabled = true;
     $('publishStatus').textContent = '正在读取远端…';
@@ -281,6 +356,12 @@ const gitSidebar = (() => {
   }
   $('publishRemote').onchange = chooseRemote;
   $('pushBranch').onclick = () => openPublish(false);
+  $('commitPush').onclick = () => openPublish(false, $('gitMessage').value.trim());
+  $('fetchBranch').onclick = () => mutate((target, version) => api.syncBranch(target, version, 'fetch'));
+  $('pullBranch').onclick = () => mutate(async (target, version) => {
+    await api.syncBranch(target, version, 'pull');
+    if (target.type === 'task' && target === scope) await listTasks(target.id);
+  });
   $('createPr').onclick = () => openPublish(true);
   $('cancelPublish').onclick = () => $('publishDialog').close();
   $('publishDialog').onclose = () => {
@@ -310,6 +391,18 @@ const gitSidebar = (() => {
           ),
         );
       } else {
+        if (d.commitMessage) {
+          d.version = await api.commitIndex(d.scope, d.version, d.commitMessage);
+          d.commitMessage = null;
+          d.committed = true;
+          if (d.scope === scope) {
+            $('gitMessage').value = '';
+            drafts.delete(key);
+            if (d.scope.type === 'task') await listTasks(d.scope.id);
+          }
+          $('publishHead').textContent = d.version.branch + ' · ' + d.version.head.slice(0, 8);
+          $('submitPublish').textContent = '推送';
+        }
         await api.pushBranch(d.scope, d.version, remote);
         if (publishDraft !== d) return;
         $('publishStatus').textContent =
@@ -319,7 +412,7 @@ const gitSidebar = (() => {
       refresh();
     } catch (e) {
       if (publishDraft === d) {
-        $('publishStatus').textContent = errorText(e);
+        $('publishStatus').textContent = (d.committed ? '已在本地提交。' : '') + errorText(e);
         $('submitPublish').disabled = false;
       }
     } finally {
@@ -366,26 +459,28 @@ const gitSidebar = (() => {
               : data.message.slice(newline + 1).trimStart()
             : data.message;
         message.hidden = !message.textContent;
-        const paths = document.createElement('pre');
-        paths.textContent = data.paths.join('\n') || '无文件更改';
+        const paths = document.createElement('div');
+        paths.className = 'git-history-paths';
+        if (!data.paths.length) paths.textContent = '无文件更改';
         const changes = document.createElement('pre');
         changes.hidden = true;
-        const readPatch = button('查看差异', '查看提交差异', async () => {
-          readPatch.disabled = true;
+        let sequence = 0;
+        async function showPatch(file) {
+          const request = ++sequence;
           try {
-            const patch = await api.gitCommitPatch(scope, item.hash);
-            if (!row.isConnected) return;
+            const patch = await api.gitCommitPatch(scope, item.hash, file);
+            if (!row.isConnected || request !== sequence) return;
             changes.textContent =
               (patch.text || '无文本差异') +
               (patch.truncated ? '\n… 仅显示前 256 KiB' : '');
             changes.hidden = false;
-            readPatch.hidden = true;
           } catch (e) {
-            if (row.isConnected) error(errorText(e));
-          } finally {
-            readPatch.disabled = false;
+            if (row.isConnected && request === sequence) error(errorText(e));
           }
-        });
+        }
+        const readPatch = button('完整差异', '查看完整提交差异', () => showPatch(null));
+        for (const file of data.paths)
+          paths.append(button(file, '查看 ' + file + ' 的提交差异', () => showPatch(file)));
         body.replaceChildren(message, paths, readPatch, changes);
       } catch (e) {
         loaded = false;
@@ -442,6 +537,7 @@ const gitSidebar = (() => {
       if (request !== reads) return;
       if (view?.version.head !== next.version.head) resetHistory();
       view = scope.device ? { ...next, editable: false } : next;
+      if (!editorsLoaded && !scope.device) loadEditors();
       error();
       $('gitHint').hidden = true;
       $('gitContent').hidden = false;
@@ -450,12 +546,13 @@ const gitSidebar = (() => {
       $('gitBranch').title = view.branch;
       $('gitUpstream').hidden = !(view.upstream || view.target);
       $('gitUpstream').textContent = view.upstream
-        ? '上游 · ' + view.upstream
+        ? [view.upstream, view.ahead != null && '↑' + view.ahead + ' ↓' + view.behind].filter(Boolean).join(' · ')
         : '目标 · ' + (view.target || '');
       $('gitTotals').textContent =
         view.files.length + ' 个更改文件 · ' + view.count + ' 次提交';
       files('working', true);
       files('staged', false);
+      files('conflict', true);
       setLocked(locked);
       showTab(tab);
     } catch (e) {
@@ -478,13 +575,14 @@ const gitSidebar = (() => {
       key = next;
       view = null;
       reads++;
-      limits.working = limits.staged = 60;
+      limits.working = limits.staged = limits.conflict = 60;
       resetHistory();
       error();
       $('gitMessage').value = drafts.get(key) || '';
       $('gitContent').hidden = true;
     }
     $('gitWrite').hidden = $('showHistory').hidden = !!scope?.device;
+    $('openGitIn').hidden = !scope || !!scope.device;
     document.querySelector('.publish-actions').hidden = !!scope?.device;
     $('gitHint').textContent = scope ? '正在读取 Git 状态…' : '未选择 Git 项目';
     $('gitHint').hidden = !!view;
@@ -509,6 +607,7 @@ const gitSidebar = (() => {
   $('showHistory').onclick = () => showTab('history');
   $('moreHistory').onclick = moreHistory;
   $('refreshGit').onclick = refresh;
+  $('openGitIn').onclick = () => sidebarMenu.open($('openGitIn'), openEntries(null));
   $('gitMessage').oninput = () => setLocked(locked);
   $('gitCommitForm').onsubmit = (e) => {
     e.preventDefault();

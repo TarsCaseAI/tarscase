@@ -83,7 +83,7 @@ const timelineView = (() => {
     row.element.firstChild.replaceChildren(toolCallSummary(tools), row.elapsed);
     const list = node('ol');
     for (const tool of tools) {
-      const item = node('li');
+      const item = node('li', '', 'tool-' + (tool.approval === 'waiting' ? 'waiting' : tool.status || 'pending'));
       const state = toolStates[tool.status];
       const status =
         tool.approval === 'waiting'
@@ -101,6 +101,29 @@ const timelineView = (() => {
     if (row.element.lastElementChild.tagName === 'OL')
       row.element.lastElementChild.replaceWith(list);
     else row.element.append(list);
+  }
+  const planStates = { pending: '待执行', in_progress: '进行中', completed: '已完成' };
+  function planItem(tag, entry, prefix = '') {
+    const item = node(tag, '', 'plan-' + entry.status);
+    item.append(node('span', '', 'plan-mark'), node('span', prefix + entry.content, 'plan-text'));
+    return item;
+  }
+  function updatePlan(row, entries) {
+    const signature = JSON.stringify(entries || []);
+    if (row.planSignature === signature) return;
+    row.planSignature = signature;
+    row.plan.hidden = !entries?.length;
+    if (!entries?.length) return;
+    const current =
+      entries.find((entry) => entry.status === 'in_progress') ||
+      entries.find((entry) => entry.status === 'pending') ||
+      entries.at(-1);
+    const done = entries.filter((entry) => entry.status === 'completed').length;
+    const summary = planItem('summary', current, planStates[current.status] + '：');
+    summary.append(node('small', done + '/' + entries.length, 'plan-count'));
+    const list = node('ol');
+    list.append(...entries.map((entry) => planItem('li', entry)));
+    row.plan.replaceChildren(summary, list);
   }
   function updateContent(row, turn) {
     const text = turn.reply || '';
@@ -284,7 +307,8 @@ const timelineView = (() => {
     }
     if (turn.prompt) stack.append(node('p', turn.prompt, 'question'));
     const changes = disclosure('turn-changes');
-    article.append(author, content, final, changes);
+    const plan = disclosure('turn-plan');
+    article.append(author, plan, content, final, changes);
     let fork;
     if (s.local) {
       fork = node('button', '', 'text-button turn-fork');
@@ -297,7 +321,7 @@ const timelineView = (() => {
     if (turn.truncated)
       article.append(node('small', '此回复仅显示已同步的前 131072 个字符。'));
     fragment.append(article);
-    const row = { status, toggle, content, final, sections: [], changes, fork, stack, steerCount: 0 };
+    const row = { article, status, toggle, content, final, sections: [], changes, plan, fork, stack, steerCount: 0, prompts: [turn.prompt] };
     s.rows.set(turn.seq, row);
     return row;
   }
@@ -332,6 +356,7 @@ const timelineView = (() => {
       const row = s.rows.get(turn.seq) || insert(s, turn, fragment);
       for (const steer of (turn.steers || []).slice(row.steerCount)) {
         row.stack.append(node('p', '引导：' + steer.prompt, 'question'));
+        row.prompts.push(steer.prompt);
         if (steer.images) {
           const strip = node('div', '', 'image-strip');
           row.stack.append(strip);
@@ -341,6 +366,8 @@ const timelineView = (() => {
         }
         row.steerCount++;
       }
+      row.article.dataset.state = turn.state;
+      updatePlan(row, turn.plan);
       updateContent(row, turn);
       if (row.fork) row.fork.hidden = turn.state !== 'done';
       let status = turn.state === 'running' ? '工作中' : labels[turn.state] || turn.state;
@@ -403,5 +430,25 @@ const timelineView = (() => {
     refresh(
       $('olderTurns').textContent === '重试' ? !!source?.retryOlder : true,
     );
-  return { select, refresh, tick };
+  const toolDisplay = $('toolDisplay');
+  function showToolDisplay(value) {
+    toolDisplay.value = value || 'all';
+    if (!toolDisplay.value) toolDisplay.value = 'all';
+    document.body.dataset.tools = toolDisplay.value;
+  }
+  showToolDisplay(localStorage.getItem('tarscase:toolDisplay'));
+  toolDisplay.onchange = () => {
+    localStorage.setItem('tarscase:toolDisplay', toolDisplay.value);
+    showToolDisplay(toolDisplay.value);
+  };
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'tarscase:toolDisplay') showToolDisplay(event.newValue);
+  });
+  function prompts() {
+    if (!source) return [];
+    return [...source.rows.entries()]
+      .sort(([a], [b]) => b - a)
+      .flatMap(([, row]) => row.prompts.filter(Boolean).reverse());
+  }
+  return { select, refresh, tick, prompts };
 })();

@@ -1,5 +1,6 @@
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
+const { boundedEngineOutput } = require('./engine-output.cjs');
 
 // Discovery uses the engine's metadata protocol and never starts a conversation.
 function queryCli(command, cwd, args, begin, receive) {
@@ -25,7 +26,7 @@ function queryCli(command, cwd, args, begin, receive) {
     child.once('error', (error) => finish(error));
     child.stdin.on('error', (error) => finish(error));
     child.once('close', () => finish(Error('引擎未返回所请求的信息。')));
-    createInterface({ input: child.stdout }).on('line', (line) => {
+    createInterface({ input: boundedEngineOutput(child.stdout) }).once('error', finish).on('line', (line) => {
       if (finished || !line.startsWith('{')) return;
       try {
         const result = receive(JSON.parse(line), send);

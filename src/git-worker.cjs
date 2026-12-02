@@ -38,12 +38,13 @@ async function execute(store, task, method, args, check) {
     if (waiting.length >= 256) throw Error('Git 操作队列已满。');
     await new Promise((resolve) => waiting.push(resolve));
   } else active++;
-  let locked = false;
+  let locked = [];
   try {
     check();
-    if (store.busyGit.has(task)) throw Error('该任务有 Git 操作正在进行。');
-    store.busyGit.add(task);
-    locked = true;
+    const keys = method === 'merge' ? [task, store.task(task).project] : [task];
+    if (keys.some(key => store.busyGit.has(key))) throw Error('该工作树有 Git 操作正在进行。');
+    locked = keys;
+    for (const key of keys) store.busyGit.add(key);
     return await new Promise((resolve, reject) => {
       const worker = new Worker(__filename, {
         workerData: { gitOperation: true, data: store.data, method, args },
@@ -57,7 +58,7 @@ async function execute(store, task, method, args, check) {
       );
     });
   } finally {
-    if (locked) store.busyGit.delete(task);
+    for (const key of locked) store.busyGit.delete(key);
     if (waiting.length) waiting.shift()();
     else active--;
   }

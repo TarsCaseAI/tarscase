@@ -112,11 +112,15 @@ function parseStatus(raw) {
     head: headers.oid,
     branch: headers.head,
     index: index.digest('hex'),
+    working: digest(JSON.stringify(files)),
   };
+  const divergence = /^\+(\d+) -(\d+)$/.exec(headers.ab || '');
   return {
     version,
     branch: headers.head === '(detached)' ? 'HEAD（分离）' : headers.head,
     upstream: headers.upstream || null,
+    ahead: divergence ? Number(divergence[1]) : null,
+    behind: divergence ? Number(divergence[2]) : null,
     files,
   };
 }
@@ -196,8 +200,11 @@ async function detail(folder, hash) {
     paths: paths.split('\0').filter(Boolean),
   };
 }
-async function patch(folder, hash) {
+async function patch(folder, hash, file = null) {
+  if (file !== null && (typeof file !== 'string' || !file || file.includes('\0')))
+    throw Error('无效的提交文件。');
   return boundedPatch(folder, [
+    '--literal-pathspecs',
     'show',
     '--no-show-signature',
     '--no-notes',
@@ -209,6 +216,7 @@ async function patch(folder, hash) {
     '--patch',
     commitHash(hash),
     '--',
+    ...(file === null ? [] : [file]),
   ]);
 }
 function fileArgs(entry, area) {

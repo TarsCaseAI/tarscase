@@ -26,6 +26,7 @@ class AccountSpaces {
     this.command = command;
     this.active = active;
     this.onSettled = onSettled;
+    this.onAttention = () => {};
     this.open = new Map();
     let legacy = base.getSetting('workspace.legacyOwner');
     if (!legacy)
@@ -69,6 +70,9 @@ class AccountSpaces {
         this.onSettled,
         this.slots,
       );
+      runner.onAttention = event => {
+        if (this.active(key)) this.onAttention(event);
+      };
       // Only the profile's single task host opens account runners.
       runner.recoverInterrupted();
       this.open.set(key, { store, runner });
@@ -471,6 +475,7 @@ class MachineClient {
             .map((r) => JSON.parse(r.data)),
         }),
       };
+      const sampledAt = Date.now();
       const result = await this.request('/v1/sync', 'POST', data);
       this.controller.signal.throwIfAborted();
       this.proof();
@@ -486,7 +491,9 @@ class MachineClient {
       decisions = this.liveVersion === 1 ? result.decisions || [] : [];
       for (const d of decisions) this.receiveDecision(d);
       this.devices = result.devices;
-      const reported = this.devices.find(d => d.id === this.id)?.name;
+      const local = this.devices.find(d => d.id === this.id);
+      this.presence = { sampledAt, serverTime: local?.seen, ttl: result.presenceTtlMs || 70000 };
+      const reported = local?.name;
       if (data.rename && reported === data.name)
         this.store.db.prepare("DELETE FROM settings WHERE name='machine.pendingName' AND value=?").run(reported);
       if (reported && reported !== this.name && !this.store.getSetting('machine.pendingName')) {
@@ -645,6 +652,12 @@ class MachineClient {
   }
   state() {
     const records = new Map((this.outbox || []).map((r) => [r.id, r]));
+    const age = Date.now() - this.presence?.sampledAt;
+    const online = device => {
+      if (this.error || !this.presence || age < 0 || age >= this.presence.ttl) return null;
+      const sinceSeen = this.presence.serverTime - device.seen;
+      return device.online && age + sinceSeen >= this.presence.ttl ? null : device.online;
+    };
     if (this.destination)
       for (const row of this.outgoing.list(this.destination))
         records.set(row.id, row);
@@ -663,7 +676,7 @@ class MachineClient {
         ...d,
         name: this.capabilities.includes('device-rename') ? d.name :
           this.store.getSetting('machine.alias.' + this.destination + '.' + d.id) || d.name,
-        online: this.error ? null : d.online,
+        online: online(d),
       })),
     };
   }

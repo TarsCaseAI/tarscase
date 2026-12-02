@@ -28,6 +28,7 @@ class Runner {
     this.command = command;
     this.canDispatch = canDispatch;
     this.onSettled = onSettled;
+    this.onAttention = () => {};
     this.editing = new Set();
     this.handoffs = new Map();
     this.continuing = new Set();
@@ -67,6 +68,7 @@ class Runner {
       'model_options',
       'native_engine',
       'change_note',
+      'plan',
     ]) {
       if (!columns.some((column) => column.name === name))
         this.db.exec('ALTER TABLE runs ADD COLUMN ' + name + ' TEXT');
@@ -171,11 +173,12 @@ class Runner {
       throw Error('无效的历史位置。');
     const turns = this.db
       .prepare(
-        `SELECT r.rowid AS seq,r.task AS owner,r.id,r.prompt,r.reply,r.state,r.detail,r.started,r.ended,r.change_note AS changeNote,t.engine
+        `SELECT r.rowid AS seq,r.task AS owner,r.id,r.prompt,r.reply,r.state,r.detail,r.started,r.ended,r.change_note AS changeNote,r.plan,t.engine
         FROM runs r JOIN tasks t ON t.id=r.task WHERE r.id IN (${visibleRuns}) AND r.rowid<? ORDER BY r.rowid DESC LIMIT 10`,
       )
       .all(task, task, before);
     for (const turn of turns) {
+      turn.plan = turn.plan ? JSON.parse(turn.plan) : null;
       turn.steers = this.steers(turn.id);
       turn.inherited = turn.owner !== task;
       const messages = this.messages(turn.id);
@@ -257,6 +260,15 @@ class Runner {
         update.title || null,
       );
   }
+  recordPlan(run, entries) {
+    if (!Array.isArray(entries)) return;
+    const plan = entries.slice(0, 50).map((entry) => ({
+      content: String(entry?.content ?? '').slice(0, 500),
+      status: ['pending', 'in_progress', 'completed'].includes(entry?.status) ? entry.status : 'pending',
+    }));
+    this.db.prepare('UPDATE runs SET plan=?, revision=revision+1 WHERE id=?')
+      .run(plan.length ? JSON.stringify(plan) : null, run);
+  }
   messageWriter(run) {
     // ACP engines can reuse a message ID for commentary on both sides of a tool call.
     const append = this.db.prepare(`INSERT INTO run_messages(run,item,text,phase)
@@ -270,6 +282,15 @@ class Runner {
     return this.db
       .prepare('SELECT position,text,phase FROM run_messages WHERE run=? ORDER BY position')
       .all(run);
+  }
+  attention(taskId, kind, run, detail) {
+    let text = detail || '';
+    if (kind === 'done') {
+      const messages = this.messages(run).filter(m => m.text.trim());
+      text = (messages.findLast(m => m.phase !== 'commentary') || messages.at(-1))?.text || '';
+    }
+    const { title, project } = this.workspace.task(taskId);
+    this.onAttention({ task: taskId, project, title, kind, text: Array.from(text.trim()).slice(0, 200).join('') });
   }
   reply(run, messages = this.messages(run.id)) {
     return messages.length
@@ -821,6 +842,9 @@ class Runner {
       this.continueQueue(row.task);
     }
     if (row) this.pair.kick(row.task);
+    if (row && (state === 'failed' || (state === 'done' &&
+        this.latest(row.task, true)?.id === id && !this.pending(row.task).length)))
+      this.attention(row.task, state, id, detail);
     this.onSettled();
   }
   answerApproval(task, run, id, allow) {
@@ -964,6 +988,8 @@ class Runner {
             JSON.stringify(caps),
           ),
         (input) => this.applySteer(id, input),
+        (kind) => this.attention(taskId, kind, id),
+        (entries) => this.recordPlan(id, entries),
       ];
       if (session) {
         session.external.logTo(fd);

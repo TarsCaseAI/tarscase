@@ -23,6 +23,7 @@ const channels = [
   'locateConversation',
   'openConversationWindow',
   'windowConversation',
+  'viewingTask',
   'renameMachine',
   'machineDirectory',
   'revokeDevice',
@@ -70,6 +71,11 @@ const channels = [
   'openWebLink',
   'changeIndex',
   'changeHunk',
+  'previewDiscard',
+  'syncBranch',
+  'discardChanges',
+  'editors',
+  'openIn',
   'commitIndex',
   'renameTask',
   'setArchived',
@@ -111,6 +117,9 @@ api.onAppUpdate = listener => {
 };
 api.onSidebarChanged = listener => {
   ipcRenderer.on('studio:sidebarChanged', () => listener());
+};
+api.onOpenTask = listener => {
+  ipcRenderer.on('studio:openTask', (_event, target) => listener(target));
 };
 api.onAccountChanged = (listener) => {
   ipcRenderer.on('studio:accountChanged', () => listener());

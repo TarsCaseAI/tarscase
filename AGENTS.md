@@ -4,7 +4,9 @@
 
 ## 功能范围
 
-只开发 Lody 或 Orca 至少一方已经交付的功能，以对应的上游实现为依据。
+只开发 Lody、Orca 或 t3code 至少一方已经交付的功能，以对应的上游实现为依据。
+
+核心功能是：任务对话与隔离工作树、Git 流程、多机器、多任务并行。当前版本先把核心功能做稳定，底层实现优先移植上游已验证的框架，界面保持好看简洁；其余功能排在核心功能稳定之后。
 
 同一操作优先沿用 Lody 的步骤。按钮和字段已表达清楚时，可省去重复说明，以及只为再次确认同一选择而增加的勾选或弹窗。
 
@@ -13,6 +15,7 @@
 1. **主要参考 Lody**。设计或调整功能时，先阅读 Lody 中对应的实现和测试。[LodyAI/Lody](https://github.com/LodyAI/Lody)
    新功能优先从 Lody 已交付的能力中挑选，重点是多机器开发和 Git。符合本项目需要的，直接采用已验证的交互和实现，适配现有客户端与设备目录。
 2. **其次参考 Orca**。Lody 未覆盖某项功能，或需要补充实现细节、比较不同做法时，再查阅 Orca 的对应模块。[stablyai/orca](https://github.com/stablyai/orca)
+3. **再次参考 t3code**，主要借鉴界面。Lody 和 Orca 都未覆盖，或界面需要做得更好看、更简洁时，查阅 t3code 的对应组件。[pingdotgg/t3code](https://github.com/pingdotgg/t3code)
 
 右侧 Git 面板以 Orca 的变更分组、暂存操作和提交历史为参考。[Orca 源码](https://github.com/stablyai/orca/tree/33751fd037a7df75974c99f4668d27ea51c11bdc/src/renderer/src/components/right-sidebar/source-control)
 

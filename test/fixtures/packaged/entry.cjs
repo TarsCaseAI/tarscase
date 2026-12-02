@@ -390,8 +390,36 @@ app.on('browser-window-created', (_, win) =>
         const gitTask = await js(
           "api.projects().then(p=>api.create(p[0].id,'review task','main','claude'))",
         );
-        fs.writeFileSync(path.join(gitTask.folder, 'test.txt'), 'reviewed');
         const tid = JSON.stringify(gitTask.id);
+        const runGit = (cwd, ...args) => require('node:child_process').execFileSync('git', ['-C', cwd, ...args], {
+          encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+        }).trim();
+        const bare = file('qa-remote.git');
+        runGit(gitTask.folder, 'init', '--bare', bare);
+        runGit(gitTask.folder, 'remote', 'add', 'qa', bare);
+        const note = path.join(gitTask.folder, 'note.txt');
+        fs.writeFileSync(note, 'from the Git panel');
+        await js('listTasks(' + tid + ', ' + JSON.stringify(gitTask.project) + ')');
+        await js("if ($('gitPanel').hidden) $('toggleGit').click()");
+        await wait('local editable Git panel', () => js("!busy && !$('gitWrite').disabled && $('workingFiles').textContent.includes('note.txt')"));
+        assert.ok(await js("$('review').checkVisibility() && $('updateTask').checkVisibility()"));
+        await js("$('openGitIn').click()");
+        assert.match(await js("$('sidebarMenu').textContent"), /资源管理器/);
+        await js("$('sidebarMenu').hidePopover(); $('workingFiles').querySelector('[title=\"删除 note.txt\"]').click()");
+        await wait('discard confirmation', () => js("$('confirmDialog').open"));
+        await js("$('confirmDialog').querySelector('[value=cancel]').click()");
+        await wait('discard cancelled', () => js("!busy && !$('confirmDialog').open"));
+        assert.equal(fs.readFileSync(note, 'utf8'), 'from the Git panel');
+        await js("$('workingFiles').querySelector('[title=\"暂存 note.txt\"]').click()");
+        await wait('file staged', () => js("!busy && $('stagedFiles').textContent.includes('note.txt')"));
+        await js("$('gitMessage').value='Commit from Git panel'; $('gitMessage').dispatchEvent(new Event('input')); $('commitPush').click()");
+        await wait('local push destination', () => js("$('publishDialog').open && !$('submitPublish').disabled && $('publishRemote').value === 'qa'"));
+        await js("$('submitPublish').click()");
+        await wait('committed and pushed', () => js("$('submitPublish').hidden && $('publishStatus').textContent.includes('已推送')"));
+        const branch = runGit(gitTask.folder, 'branch', '--show-current');
+        assert.equal(runGit(bare, 'rev-parse', 'refs/heads/' + branch), runGit(gitTask.folder, 'rev-parse', 'HEAD'));
+        await js("$('cancelPublish').click()");
+        fs.writeFileSync(path.join(gitTask.folder, 'test.txt'), 'reviewed');
         const review = await js(
           'api.previewReview(' +
             tid +

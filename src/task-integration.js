@@ -39,20 +39,14 @@
   function conflictRow(file) {
     const li = document.createElement('li');
     li.append(button(file, () => showFile(file)));
-    for (const [choice, label] of [
-      ['task', '采用任务版'],
-      ['target', '采用目标版'],
-      ['edited', '标记手动解决'],
+    for (const [choice, label, hint] of [
+      ['task', '采用任务版', '用任务分支的版本替换此文件，包括可能的删除'],
+      ['target', '采用目标版', '用目标分支的版本替换此文件，包括可能的删除'],
+      ['edited', '标记手动解决', '暂存工作树中此文件手动处理后的结果'],
     ]) {
-      li.append(
-        button(label, () => {
-          const question =
-            choice === 'edited'
-              ? '确认已手动处理冲突，并暂存工作树中此文件的结果？'
-              : label + '将替换此文件当前的内容，包括可能的删除。继续？';
-          if (confirm(file + '\n' + question)) run('resolve', file, choice);
-        }),
-      );
+      const choose = button(label, () => run('resolve', file, choice));
+      choose.title = hint;
+      li.append(choose);
     }
     return li;
   }

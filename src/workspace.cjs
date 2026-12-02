@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const panel = require('./git-panel.cjs');
 const { git } = panel;
@@ -470,6 +470,7 @@ class Workspace {
       .run(field(title, 180), id);
   }
   gitContext(scope, write = false) {
+    if (write && this.busyGit.has(scope?.id)) throw Error('已有 Git 操作正在进行。');
     if (scope?.type === 'task') {
       const task = write ? this.editable(scope.id) : this.task(scope.id);
       if (task.project === null) throw Error('普通对话没有 Git 工作树。');
@@ -511,8 +512,8 @@ class Workspace {
   gitCommitDetail(scope, hash) {
     return panel.detail(this.gitContext(scope).folder, hash);
   }
-  gitCommitPatch(scope, hash) {
-    return panel.patch(this.gitContext(scope).folder, hash);
+  gitCommitPatch(scope, hash, file) {
+    return panel.patch(this.gitContext(scope).folder, hash, file);
   }
   async filePatch(scope, version, file, area) {
     const { folder } = this.gitContext(scope);
@@ -534,6 +535,30 @@ class Workspace {
     const { folder } = this.gitWriteContext(scope, version);
     return publish.options(folder);
   }
+  async syncBranch(scope, expected, operation) {
+    if (!['fetch', 'pull'].includes(operation)) throw Error('无效的同步操作。');
+    const { folder } = this.gitWriteContext(scope, expected);
+    const pull = operation === 'pull';
+    const upstream = () => git(folder, 'rev-parse', '--symbolic-full-name', '@{upstream}');
+    const ref = pull ? upstream() : null;
+    if (!git(folder, 'remote')) throw Error('此仓库尚未配置远端。');
+    this.busyGit.add(scope.id);
+    try {
+      await panel.readGit(folder, 'fetch');
+      if (!pull) return;
+      const current = panel.parseStatus(git(folder, ...panel.statusArgs));
+      if (this.gitContext(scope).folder !== folder || current.version.head !== expected.head ||
+          current.version.branch !== expected.branch || upstream() !== ref)
+        throw Error('分支或上游已变化，请刷新后重试。');
+      if (current.files.some(file => file.xy !== '??'))
+        throw Error('请先提交或保存工作树中的改动。');
+      git(folder, 'merge', '--ff-only', '--no-autostash', '--', ref);
+      if (scope.type === 'task' && git(folder, 'rev-parse', 'HEAD') !== expected.head)
+        this.db.prepare("UPDATE tasks SET state='open',reviewed=NULL WHERE id=?").run(scope.id);
+    } finally {
+      this.busyGit.delete(scope.id);
+    }
+  }
   pushBranch(scope, version, remote) {
     return this.publish(scope, version, remote, null);
   }
@@ -542,6 +567,14 @@ class Workspace {
   }
   async publish(scope, version, remote, request) {
     const { folder } = this.gitWriteContext(scope, version);
+    this.busyGit.add(scope.id);
+    try {
+      return await this.publishVersion(scope, folder, version, remote, request);
+    } finally {
+      this.busyGit.delete(scope.id);
+    }
+  }
+  async publishVersion(scope, folder, version, remote, request) {
     const key = scope.type + '/' + scope.id,
       kind = request ? 'pr' : 'push';
     const data = JSON.stringify({
@@ -601,13 +634,16 @@ class Workspace {
       version.index !== expected.index
     )
       throw new Error('分支、提交或暂存区已变化，请刷新后重试。');
-    return { folder, files };
+    return { folder, files, version };
   }
   changeIndex(scope, version, file, stage) {
     if (typeof stage !== 'boolean') throw new Error('无效的暂存操作。');
     const { folder, files } = this.gitWriteContext(scope, version);
     const paths = [];
-    if (file === null) paths.push('.');
+    if (file === null) {
+      if (files.some(entry => entry.conflict)) throw Error('请先单独处理冲突文件。');
+      paths.push('.');
+    }
     else {
       const entry = files.find(
         (f) => f.path === file && (stage ? f.working : f.staged),
@@ -625,6 +661,45 @@ class Workspace {
       ...paths,
     );
   }
+  discardSelection(scope, expected, file) {
+    const { folder, files, version } = this.gitWriteContext(scope, expected);
+    if (file === null && expected.working !== version.working)
+      throw Error('待放弃的文件已变化，请刷新后重试。');
+    const entries = files.filter((f) => f.working && !f.conflict && (file === null || f.path === file));
+    if (!entries.length) throw new Error('文件状态已变化，请刷新后重试。');
+    const hash = createHash('sha256');
+    for (const entry of entries) {
+      const stat = fs.lstatSync(path.join(folder, entry.path), { bigint: true, throwIfNoEntry: false });
+      if (stat?.isDirectory()) throw Error('请在对应仓库中处理目录的改动。');
+      hash.update(JSON.stringify([entry.path, entry.xy, stat && [
+        stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs,
+      ].map(String)]));
+    }
+    return { folder, entries, stamp: hash.digest('hex') };
+  }
+  previewDiscard(scope, version, file) {
+    return this.discardSelection(scope, version, file).stamp;
+  }
+  discardChanges(scope, version, file, stamp) {
+    const { folder, entries, stamp: current } = this.discardSelection(scope, version, file);
+    if (current !== stamp) throw Error('待放弃的文件已变化，请刷新后重试。');
+    for (const [untracked, command] of [[false, ['restore', '--worktree']], [true, ['clean', '-f']]]) {
+      let batch = [], size = 0;
+      const flush = () => {
+        if (batch.length) git(folder, '--literal-pathspecs', ...command, '--', ...batch);
+        batch = [];
+        size = 0;
+      };
+      for (const f of entries) {
+        if ((f.xy === '??') !== untracked) continue;
+        // Keep each command line well below the Windows limit.
+        if (size + f.path.length > 24000) flush();
+        batch.push(f.path);
+        size += f.path.length + 3;
+      }
+      flush();
+    }
+  }
   changeHunk(scope, version, file, area, digest, ordinal) {
     const { folder, files } = this.gitWriteContext(scope, version);
     const entry = files.find((f) => f.path === file);
@@ -641,6 +716,7 @@ class Workspace {
       this.db
         .prepare("UPDATE tasks SET state='open', reviewed=NULL WHERE id=?")
         .run(scope.id);
+    return panel.parseStatus(git(folder, ...panel.statusArgs)).version;
   }
   releaseArchivedTree(id) {
     const task = this.task(id);

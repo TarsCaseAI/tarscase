@@ -25,6 +25,7 @@ let reviewedHere = null,
   remoteView = null,
   queuedInputs = [];
 const drafts = new Map();
+let recall = null;
 let projects = [];
 let chats = [];
 let draftKey = 'new:chat';
@@ -49,6 +50,24 @@ function errorText(e) {
 function showError(e) {
   $('error').textContent = errorText(e);
   $('error').hidden = false;
+}
+function uiIcon(name) {
+  const icon = $('openProject').querySelector('svg').cloneNode(true);
+  icon.querySelector('use').setAttribute('href', '#ci-' + name);
+  return icon;
+}
+function confirmAction({ title, detail, subject, accept }) {
+  const dialog = $('confirmDialog');
+  $('confirmTitle').textContent = title;
+  $('confirmDetail').textContent = detail;
+  $('confirmSubject').textContent = subject || '';
+  $('confirmSubject').hidden = !subject;
+  $('confirmAccept').textContent = accept;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise((resolve) =>
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'accept'), { once: true }),
+  );
 }
 async function action(fn) {
   if (busy) return;
@@ -207,7 +226,6 @@ function controls() {
   $('runEngine').disabled = busy || !!closed || task?.lastModel != null || $('pairEnabled').checked;
   $('modelSwitch').disabled = busy || !!closed;
   $('composerPermissions').disabled = busy || !!closed;
-  $('voiceInput').disabled = busy || !!closed;
   const enqueue = running || queuedInputs.length > 0;
   $('run').title = enqueue ? '加入待发送队列' : '发送消息';
   $('run').setAttribute('aria-label', $('run').title);
@@ -228,6 +246,7 @@ function controls() {
   $('updateTask').textContent = integrating ? '处理任务整合' : '更新任务分支';
   for (const id of ['review', 'discard'])
     $(id).disabled = locked || !task.project;
+  $('merge').textContent = '合并到 ' + task.target;
   $('merge').disabled =
     locked || !reviewedHere || reviewedHere !== task.reviewed ||
     (pairState?.phase === 'approved' && reviewedHere !== pairState.reviews.at(-1)?.tip);
@@ -395,9 +414,9 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
     tab = 'chat';
   }
   task = next;
+  void api.viewingTask(task?.id ?? null);
   document.querySelector('.task-header').hidden = !task;
   $('pairBadge').hidden = !$('pairEnabled').checked;
-  $('headerNewTask').hidden = false;
   $('runEngine').value = task
     ? (task.lastModel == null && drafts.get(key)?.agent) || task.engine
     : $('pairEnabled').checked ? 'codex' : engineSettings.preferred();
@@ -465,7 +484,7 @@ async function listTasks(wanted = null, projectId = project?.id, submission = nu
   if (task.forkSource) $('target').textContent += ' · 分叉自「' + task.forkSource + '」';
   $('folder').hidden = !project;
   $('diffTab').hidden = !project;
-  $('taskActions').hidden = !project;
+  $('taskActions').hidden = $('discard').hidden = !project;
   if (tab === 'log') await listTurns();
   await refreshOutput();
 }
@@ -517,6 +536,7 @@ function selectDraft(key, submission) {
       task && task.lastModel == null ? $('runEngine').value : undefined,
   });
   draftKey = key;
+  recall = null;
   const draft = drafts.get(key);
   $('prompt').value = isLanding(key) ? readLanding().text : draft?.text || '';
   $('pairEnabled').checked = false;
@@ -531,6 +551,7 @@ function showRemote(device, group = deviceSettings.ordinary, remoteTask = null) 
   selectDraft(key);
   remoteView = { key, device: device.id, name: device.name || '远端机器', task: remoteTask?.id, group, remoteTask };
   project = task = pairState = runInfo = selectedRun = reviewedHere = outputCursor = null;
+  void api.viewingTask(null);
   running = false;
   queuedInputs = [];
   pendingView.render(null);
@@ -542,7 +563,6 @@ function showRemote(device, group = deviceSettings.ordinary, remoteTask = null) 
   $('empty').hidden = !!remoteTask;
   $('details').hidden = !remoteTask;
   document.querySelector('.task-header').hidden = !remoteTask;
-  $('headerNewTask').hidden = true;
   $('backToChat').hidden = true;
   document.querySelector('.composer-dock').classList.add('remote');
   $('remoteActivity').hidden = true;
@@ -557,7 +577,7 @@ function showRemote(device, group = deviceSettings.ordinary, remoteTask = null) 
   ])
     $(id).hidden = true;
   document.querySelector('.tabs').hidden = true;
-  $('taskActions').hidden = true;
+  $('taskActions').hidden = $('discard').hidden = true;
   pairPanel.render(null);
   $('detailTitle').textContent = $('detailTitle').title = remoteTask?.title || '';
   $('detailTitle').classList.remove('running');
@@ -620,11 +640,6 @@ $('newTask').onclick = () =>
     await listTasks(null, lastUsedTarget);
     $('prompt').focus();
   });
-$('headerNewTask').onclick = () => action(async () => {
-  archivedOnly = false;
-  await listTasks(null, project?.id ?? null);
-  $('prompt').focus();
-});
 $('taskMenu').addEventListener('click', (event) => {
   if (event.target.closest('button')) $('taskMenu').hidePopover();
 });
@@ -691,9 +706,6 @@ function showApproval(taskId, run, approval) {
   $('allowApproval').onclick = () => answer(true);
   $('denyApproval').onclick = () => answer(false);
 }
-$('voiceHelp').addEventListener('toggle', (e) => {
-  if (e.newState === 'open') $('prompt').focus({ preventScroll: true });
-});
 function search(open) {
   $('searchToggle').setAttribute('aria-expanded', String(open));
   $('sidebarSearch').hidden = !open;
@@ -859,6 +871,20 @@ $('prompt').onkeydown = (e) => {
   e.preventDefault();
   $('composer').requestSubmit();
 };
+$('prompt').addEventListener('keydown', (e) => {
+  if (!['ArrowUp', 'ArrowDown'].includes(e.key) || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+  const prompt = $('prompt');
+  if (recall?.text !== prompt.value) recall = null;
+  if (!recall && (e.key !== 'ArrowUp' || prompt.value || prompt.readOnly || chatImages.count())) return;
+  const prompts = timelineView.prompts();
+  const index = (recall?.index ?? -1) + (e.key === 'ArrowUp' ? 1 : -1);
+  if (recall || index < prompts.length) e.preventDefault();
+  if (index >= prompts.length) return;
+  recall = index < 0 ? null : { index, text: prompts[index] };
+  prompt.value = recall?.text ?? '';
+  prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+  controls();
+});
 
 $('stop').onclick = () =>
   action(async () => {
@@ -866,12 +892,14 @@ $('stop').onclick = () =>
     await refreshOutput();
   });
 $('folder').onclick = () => action(() => api.folder(task.id));
+api.onOpenTask(url => {
+  if (busy) return api.openConversationWindow(url).catch(showError);
+  return action(() => sidebarMenu.follow(url));
+});
 $('merge').onclick = () =>
   action(async () => {
-    if (confirm('将已审阅的版本合并到 ' + task.target + '？')) {
-      await api.merge(task.id);
-      await listTasks(task.id);
-    }
+    await api.merge(task.id);
+    await listTasks(task.id);
   });
 $('discard').onclick = () =>
   action(async () => {

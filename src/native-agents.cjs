@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { Readable, Writable } = require('node:stream');
 const { ndJsonStream } = require('@agentclientprotocol/sdk');
+const { boundedEngineOutput } = require('./engine-output.cjs');
 const { guarded } = require('./process-guard.cjs');
 
 const root = __dirname.includes('app.asar')
@@ -107,7 +108,7 @@ function transport(command, task, permission, fd) {
     native: command.native,
     kimiLogin: isKimi && !command.key,
     pid: child.pid,
-    stream: ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)),
+    stream: ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(boundedEngineOutput(child.stdout))),
     close() {
       child.stdin.end();
       if (child.exitCode === null && !child.signalCode) child.kill();

@@ -7,6 +7,7 @@ const hash = (value) => createHash('sha256').update(value).digest('hex');
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const deviceId = /^[0-9a-f]{64}$/;
 const engineNames = ['codex', 'claude', 'deepseek', 'kimi'];
+const presenceTtlMs = 70000;
 function engine(value) {
   if (!engineNames.includes(value)) reject(400, '无效的引擎。');
   return value;
@@ -345,7 +346,7 @@ function createDirectory({
       checkSession();
       const target = gitTarget[1];
       const m = machine(owner, target);
-      if (!m.active || now() - m.seen >= 70000) reject(409, '执行机器已离线。');
+      if (!m.active || now() - m.seen >= presenceTtlMs) reject(409, '执行机器已离线。');
       const peer = onlineSession(owner, target);
       if (!peer?.gitReads) reject(409, '请更新执行机器以查看 Git。');
       const query = gitQuery(data, m);
@@ -550,7 +551,7 @@ function createDirectory({
         reject(409, '执行机器未就绪或需要更新才能选择起始分支。');
       if (
         !m.active ||
-        now() - m.seen >= 70000 ||
+        now() - m.seen >= presenceTtlMs ||
         !JSON.parse(m.engines).includes(job.engine)
       )
         reject(409, '目标设备离线或尚未启用该引擎。');
@@ -729,6 +730,7 @@ function createDirectory({
       const branchDevices = new Set([...sessions.values()].filter(s => s.owner === owner && s.projectBranches && s.expires > now()).map(s => s.id));
       return {
         gitReads: queries,
+        presenceTtlMs,
         decisions: offer(session, rows, acknowledgements),
         jobs: engines.length
           ? db
@@ -753,7 +755,7 @@ function createDirectory({
             name: m.name,
             seen: m.seen,
             engines: JSON.parse(m.engines),
-            online: !!m.active && now() - m.seen < 70000,
+            online: !!m.active && now() - m.seen < presenceTtlMs,
             ...(branchDevices.has(m.id) && { projectBranches: true }),
           })),
       };

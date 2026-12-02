@@ -95,9 +95,9 @@ async function modelCatalog(command, cwd) {
 }
 
 class AcpTurn {
-  constructor(adapter, onText, onTool = () => {}, onCapabilities = () => {}, onSteerApplied = () => {}) {
+  constructor(adapter, ...handlers) {
     this.external = adapter.stream ? adapter : null;
-    this.bindTurn(onText, onTool, onCapabilities, onSteerApplied);
+    this.bindTurn(...handlers);
     this.pending = new Map();
     this.questions = new Map();
     this.steerRequests = new Set();
@@ -127,6 +127,7 @@ class AcpTurn {
         }
         if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate))
           this.onTool(update);
+        if (update.sessionUpdate === 'plan') this.onPlan(update.entries);
         if (
           update.sessionUpdate === 'agent_message_chunk' &&
           update.content.type === 'text'
@@ -138,11 +139,13 @@ class AcpTurn {
       })
       .connect(this.external?.stream || adapter);
   }
-  bindTurn(onText, onTool, onCapabilities, onSteerApplied) {
+  bindTurn(onText = () => {}, onTool = () => {}, onCapabilities = () => {}, onSteerApplied = () => {}, onAttention = () => {}, onPlan = () => {}) {
     this.onText = onText;
     this.onTool = onTool;
     this.onCapabilities = onCapabilities;
     this.onSteerApplied = onSteerApplied;
+    this.onAttention = onAttention;
+    this.onPlan = onPlan;
     this.lastEvent = Date.now();
     this.deferredQuestions = [];
   }
@@ -178,6 +181,7 @@ class AcpTurn {
       };
       this.questions.set(form.id, { form, abort, finish });
       signal.addEventListener('abort', abort, { once: true });
+      this.onAttention('question');
     });
   }
   answerQuestion(id, values) {
@@ -242,6 +246,7 @@ class AcpTurn {
         },
       });
       signal.addEventListener('abort', abort, { once: true });
+      this.onAttention('approval');
     });
   }
   answer(id, allow) {

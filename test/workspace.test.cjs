@@ -635,6 +635,36 @@ test('push publishes just the reviewed branch head to a local bare remote and re
   assert.equal(git(bare, 'rev-parse', 'refs/heads/feature/test'), version.head);
 });
 
+test('fetch leaves the worktree untouched and pull only fast-forwards its displayed upstream', async t => {
+  const { app, project, repo, root } = fixture(t);
+  const scope = { type: 'project', id: project.id };
+  const bare = path.join(root, 'upstream.git'), peer = path.join(root, 'peer');
+  git(root, 'clone', '--bare', repo, bare);
+  git(repo, 'remote', 'add', 'origin', bare);
+  git(repo, 'fetch', 'origin');
+  git(repo, 'branch', '--set-upstream-to=origin/main');
+  git(root, 'clone', bare, peer);
+  git(peer, '-c', 'user.name=Test', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-m', 'remote');
+  git(peer, 'push', 'origin', 'main');
+  const initial = await app.gitPanel(scope);
+  const fetch = app.syncBranch(scope, initial.version, 'fetch');
+  assert.throws(() => app.changeIndex(scope, initial.version, null, true), /Git 操作/);
+  await fetch;
+  const fetched = await app.gitPanel(scope);
+  assert.equal(fetched.version.head, initial.version.head);
+  assert.deepEqual([fetched.ahead, fetched.behind], [0, 1]);
+  git(repo, 'branch', 'divergent');
+  await app.syncBranch(scope, fetched.version, 'pull');
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), git(peer, 'rev-parse', 'HEAD'));
+  git(repo, 'switch', 'divergent');
+  git(repo, 'branch', '--set-upstream-to=origin/main');
+  git(repo, 'commit', '--allow-empty', '-m', 'local');
+  const diverged = await app.gitPanel(scope);
+  assert.deepEqual([diverged.ahead, diverged.behind], [1, 1]);
+  await assert.rejects(app.syncBranch(scope, diverged.version, 'pull'));
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), diverged.version.head);
+});
+
 test('a regular conversation works without Git, passes pasted images to Codex and resumes in the same chat', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarscase-chat-'));
   const app = new Workspace(root);
@@ -810,6 +840,8 @@ test('Git panel stages literal paths, commits only the index, and pages pinned h
   const detail = await app.gitCommitDetail(scope, history[0].hash);
   assert.deepEqual(detail.paths, [file]);
   assert.match(detail.message, /提交正文/);
+  assert.equal((await app.gitCommitPatch(scope, history[0].hash, 'base.txt')).text, '');
+  assert.match((await app.gitCommitPatch(scope, history[0].hash, file)).text, /\+firstsecond/);
   assert.match(
     (await app.gitCommitPatch(scope, history[0].hash)).text,
     /\+firstsecond/,
@@ -818,6 +850,59 @@ test('Git panel stages literal paths, commits only the index, and pages pinned h
   view = await app.gitPanel(scope);
   app.changeIndex(scope, view.version, null, false);
   assert.equal(git(repo, 'diff', '--cached', '--name-only'), '');
+});
+
+test('Git panel discards working changes, keeps the index, and deletes only listed untracked files', async (t) => {
+  const { app, project, repo } = fixture(t);
+  const scope = { type: 'project', id: project.id };
+  const draft = '[设计] 草稿.txt';
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'staged');
+  git(repo, 'add', 'base.txt');
+  fs.appendFileSync(path.join(repo, 'base.txt'), ' working');
+  fs.writeFileSync(path.join(repo, draft), 'scratch');
+  fs.writeFileSync(path.join(repo, 'keep.txt'), 'other');
+  let view = await app.gitPanel(scope);
+  app.discardChanges(scope, view.version, 'base.txt', app.previewDiscard(scope, view.version, 'base.txt'));
+  assert.equal(fs.readFileSync(path.join(repo, 'base.txt'), 'utf8'), 'staged');
+  assert.equal(git(repo, 'show', ':base.txt'), 'staged');
+  view = await app.gitPanel(scope);
+  const stamp = app.previewDiscard(scope, view.version, draft);
+  app.discardChanges(scope, view.version, draft, stamp);
+  assert.equal(fs.existsSync(path.join(repo, draft)), false);
+  assert.equal(fs.existsSync(path.join(repo, 'keep.txt')), true);
+  assert.throws(() => app.discardChanges(scope, view.version, draft), /刷新/);
+  git(repo, 'commit', '-m', 'staged');
+  assert.throws(() => app.discardChanges(scope, view.version, null), /刷新/);
+  fs.rmSync(path.join(repo, 'base.txt'));
+  view = await app.gitPanel(scope);
+  app.discardChanges(scope, view.version, null, app.previewDiscard(scope, view.version, null));
+  assert.equal(fs.readFileSync(path.join(repo, 'base.txt'), 'utf8'), 'staged');
+  assert.equal(fs.existsSync(path.join(repo, 'keep.txt')), false);
+  assert.equal(git(repo, 'status', '--porcelain'), '');
+});
+
+test('a bulk discard cannot delete files added after the panel was shown', async t => {
+  const { app, project, repo } = fixture(t);
+  const scope = { type: 'project', id: project.id };
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'reviewed change');
+  const view = await app.gitPanel(scope);
+  const stamp = app.previewDiscard(scope, view.version, null);
+  fs.writeFileSync(path.join(repo, 'new.txt'), 'another task created this');
+  assert.throws(() => app.previewDiscard(scope, view.version, null), /刷新/);
+  assert.throws(() => app.discardChanges(scope, view.version, null, stamp), /刷新/);
+  assert.equal(fs.readFileSync(path.join(repo, 'new.txt'), 'utf8'), 'another task created this');
+  assert.equal(fs.readFileSync(path.join(repo, 'base.txt'), 'utf8'), 'reviewed change');
+});
+
+test('discard requires a new confirmation if a selected file changes while the dialog is open', async t => {
+  const { app, project, repo } = fixture(t);
+  const scope = { type: 'project', id: project.id };
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'reviewed change');
+  const { version } = await app.gitPanel(scope);
+  const stamp = app.previewDiscard(scope, version, 'base.txt');
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'new work');
+  assert.throws(() => app.discardChanges(scope, version, 'base.txt', stamp), /刷新/);
+  assert.equal(fs.readFileSync(path.join(repo, 'base.txt'), 'utf8'), 'new work');
 });
 
 test('Git panel unstages both sides of a rename and rejects an externally changed index', async (t) => {

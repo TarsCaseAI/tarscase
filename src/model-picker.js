@@ -153,7 +153,6 @@ const modelPicker = (() => {
       (!$('modelChoices').hidden && (!catalog ? '正在读取模型…' : !matches.length ? '没有匹配的模型' : ''));
     $('modelStatus').hidden = !status;
     $('modelStatus').textContent = status;
-    $('modelSetup').hidden = !issue;
     $('effortRow').hidden = !item?.efforts.length;
     $('effortLevels').replaceChildren(
       ...(item?.efforts || []).map((effort) => {
@@ -195,7 +194,7 @@ const modelPicker = (() => {
     };
     context = next;
     catalog = null;
-    issue = profile?.ready ? '' : '请先配置本机引擎。';
+    issue = profile?.ready ? '' : '请在机器设置中配置引擎。';
     render();
     if (!profile?.ready) return;
     if (!next.display) {
@@ -255,10 +254,6 @@ const modelPicker = (() => {
       event.preventDefault();
       list.children[active]?.click();
     }
-  };
-  $('modelSetup').onclick = () => {
-    popover.hidePopover();
-    action(() => engineSettings.open($('runEngine').value));
   };
   return {
     select,

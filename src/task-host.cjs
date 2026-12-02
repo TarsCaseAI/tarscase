@@ -260,6 +260,7 @@ else {
       },
       quitWhenIdle,
     );
+    spaces.onAttention = event => desktop?.link.notify({ attention: event });
 
     bindAccount('accountStatus', () => accounts.status());
     bindAccount('enterWorkspace', async () => {
@@ -572,8 +573,8 @@ else {
     bind('gitCommitDetail', ({ store }, scope, hash) =>
       store.gitCommitDetail(scope, hash),
     );
-    bind('gitCommitPatch', ({ store }, scope, hash) =>
-      store.gitCommitPatch(scope, hash),
+    bind('gitCommitPatch', ({ store }, scope, hash, file) =>
+      store.gitCommitPatch(scope, hash, file),
     );
     bind('filePatch', ({ store }, scope, version, file, area) =>
       store.filePatch(scope, version, file, area),
@@ -610,6 +611,25 @@ else {
       if (scope?.type === 'task') runner.ensureIdle(scope.id);
       store.changeIndex(scope, version, file, stage);
     });
+    bindAccount('editors', () => require('./external-editors.cjs').available());
+    bind('openIn', async ({ store }, scope, app, file) => {
+      const { folder } = store.gitContext(scope);
+      const editors = require('./external-editors.cjs');
+      const target = editors.resolveTarget(folder, file);
+      if (app !== 'explorer') return editors.open(app, target);
+      if (file != null) return shell.showItemInFolder(target);
+      const error = await shell.openPath(folder);
+      if (error) throw Error(error);
+    });
+    bind('previewDiscard', ({ store }, scope, version, file) => store.previewDiscard(scope, version, file));
+    bind('syncBranch', ({ store, runner }, scope, version, operation) => {
+      if (scope?.type === 'task') runner.ensureIdle(scope.id);
+      return store.syncBranch(scope, version, operation);
+    });
+    bind('discardChanges', ({ store, runner }, scope, version, file, stamp) => {
+      if (scope?.type === 'task') runner.ensureIdle(scope.id);
+      store.discardChanges(scope, version, file, stamp);
+    });
     bind(
       'changeHunk',
       ({ store, runner }, scope, version, file, area, digest, ordinal) => {
@@ -619,7 +639,7 @@ else {
     );
     bind('commitIndex', ({ store, runner }, scope, version, message) => {
       if (scope?.type === 'task') runner.ensureIdle(scope.id);
-      store.commitIndex(scope, version, message);
+      return store.commitIndex(scope, version, message);
     });
     bind('branches', ({ store }, project) => store.branches(project));
     bind('create', ({ store }, project, title, branch, engine) =>

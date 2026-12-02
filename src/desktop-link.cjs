@@ -63,6 +63,8 @@ function desktopLink(channel, invoke, notice = () => {}) {
     'remoteActivity',
     'deviceSettings',
     'gitPanel',
+    'previewDiscard',
+    'editors',
     'branches',
   ]);
   function call(method, args, retry) {

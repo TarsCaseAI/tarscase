@@ -4,6 +4,7 @@ const { randomUUID, createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { Readable, Writable } = require('node:stream');
 const { ndJsonStream } = require('@agentclientprotocol/sdk');
+const { boundedEngineOutput } = require('./engine-output.cjs');
 const { guarded } = require('./process-guard.cjs');
 
 function runtime() {
@@ -95,7 +96,7 @@ function transport(command, cwd, fd) {
     logTo: next => { fd = next; },
     stream: ndJsonStream(
       Writable.toWeb(child.stdin),
-      Readable.toWeb(child.stdout),
+      Readable.toWeb(boundedEngineOutput(child.stdout)),
     ),
     close() {
       child.stdin.end();

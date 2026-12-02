@@ -274,6 +274,13 @@ test('two installations browse the same account, including offline history, whil
   await assert.rejects(stranger.catalog(a.id));
   await assert.rejects(stranger.read('/v1/machines/' + a.id, 'PATCH', { name: 'other' }));
   await assert.rejects(stranger.turns(a.id, task));
+  const localNow = Date.now();
+  const clock = t.mock.method(Date, 'now', () => localNow + 90000);
+  try {
+    assert.equal(b.state().devices.find(d => d.id === a.id).online, null);
+  } finally {
+    clock.mock.restore();
+  }
   now += 90000;
   await b.sync();
   assert.equal(b.state().devices.find((d) => d.id === a.id).online, false);

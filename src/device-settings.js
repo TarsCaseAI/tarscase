@@ -295,7 +295,6 @@ const engineSettings = (() => {
       $('saveEngine').disabled = $('removeEngineKey').disabled = false;
     }
   };
-  $('configureEngine').onclick = () => action(() => open($('runEngine').value));
   $('machineEngines').onclick = () => action(() => open(defaultEngine, null, 'machine'));
   $('browseEngine').onclick = async () => {
     try {

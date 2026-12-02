@@ -13,6 +13,13 @@ const src = path.join(
   'src',
 );
 const file = (name) => path.join(root, name);
+if (!seed && process.send && mode === 'approve' && !process.env.TARSCASE_TEST_PREVIOUS_ASAR) {
+  const { Notification } = require('electron');
+  Notification.isSupported = () => true;
+  Notification.prototype.show = function () {
+    if (this.body === '需要授权') this.emit('click');
+  };
+}
 if (!seed && (mode === 'approve' || mode === 'tray')) {
   const { Tray } = require('electron');
   const setMenu = Tray.prototype.setContextMenu;
@@ -79,6 +86,8 @@ if (!process.send)
         const root=process.env.TARSCASE_TEST_ROOT;
         if(process.env.TARSCASE_TEST_MODE!=='approve') fs.appendFileSync(path.join(root,'effects'),'once\\n');
         if(process.env.TARSCASE_TEST_MODE==='finish'){
+          const plan = {type:'tool_use',id:'plan',name:'TodoWrite',input:{todos:[{content:'检查后台任务',status:'completed'}]}};
+          send({type:'assistant',message:{content:[plan]}});
           const timer=setInterval(()=>{if(fs.existsSync(path.join(root,'continue-engine'))){
             clearInterval(timer);send({type:'result',result:'finished with desktop closed'});
           }},50);
@@ -191,6 +200,8 @@ app.on('browser-window-created', (_, win) => {
         await until(() => js("!busy && !$('workspaceMain').hidden"));
         const task = await js("api.createChat('reconnect','claude')");
         const id = JSON.stringify(task.id);
+        const checkNotice = mode === 'approve' && !process.env.TARSCASE_TEST_PREVIOUS_ASAR;
+        if (checkNotice) await js("api.setTaskFlag(" + id + ", 'unread', true)");
         const png =
           'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jzQAAAABJRU5ErkJggg==';
         const images =
@@ -210,6 +221,8 @@ app.on('browser-window-created', (_, win) => {
             : await until(() =>
                 js('api.output(' + id + ').then(r=>r.approval)'),
               );
+        if (checkNotice)
+          await until(() => js("!busy && task?.id === " + id + " && !task.unread && !$('approvalBox').hidden"));
         if (mode === 'crash')
           await js('api.run(' + id + ",'queued',[],crypto.randomUUID(),'ask')");
         fs.writeFileSync(
@@ -243,6 +256,10 @@ app.on('browser-window-created', (_, win) => {
               "document.querySelector('.conversation-turn .reply')?.textContent.includes('finished with desktop closed')",
             ),
           );
+          if (!process.env.TARSCASE_TEST_PREVIOUS_ASAR) {
+            const plan = await js("document.querySelector('.turn-plan:not([hidden]) summary')?.textContent");
+            assert.match(plan, /检查后台任务.*1\/1/);
+          }
         } else if (mode === 'crash') {
           assert.equal(output.run.state, 'interrupted');
           assert.match(output.run.detail, /待核实/);
@@ -283,6 +300,19 @@ app.on('browser-window-created', (_, win) => {
             [['allowed', 'completed']],
           );
           assert.equal(history[0].reply, 'finished');
+          if (!process.env.TARSCASE_TEST_PREVIOUS_ASAR) {
+            await until(() => js("timelineView.prompts()[0] === 'write' && document.querySelector('.turn-tools .tool-completed') !== null"));
+            const recall = key => js(`$('prompt').dispatchEvent(new KeyboardEvent('keydown', {key: ${JSON.stringify(key)}, cancelable: true})); $('prompt').value`);
+            assert.equal(await recall('ArrowUp'), 'write');
+            assert.equal(await recall('ArrowDown'), '');
+            await js("$('prompt').value = '保留草稿'; $('prompt').dispatchEvent(new Event('input'))");
+            assert.equal(await recall('ArrowUp'), '保留草稿');
+            for (const mode of ['failed', 'all']) {
+              await js(`$('toolDisplay').value = ${JSON.stringify(mode)}; $('toolDisplay').dispatchEvent(new Event('change'))`);
+              assert.equal(await js("getComputedStyle(document.querySelector('.turn-tools')).display === 'none'"), mode === 'failed');
+              assert.equal(await js("localStorage.getItem('tarscase:toolDisplay')"), mode);
+            }
+          }
           await assert.rejects(
             js(
               'api.answerApproval(' +

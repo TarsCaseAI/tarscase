@@ -25,8 +25,14 @@ test('an ACP client resumes a native session and receives only new message chunk
       const send = event => console.log(JSON.stringify(event));
       if ('${engine}' === 'codex') {
         send({type:'thread.started',thread_id:'${thread}'});
+        send({type:'item.updated',item:{type:'todo_list',items:[{text:'Check files',completed:false}]}});
         send({type:'item.completed',item:{type:'agent_message',text:'response'}});
       } else {
+        if ('${engine}' === 'claude') {
+          const todo = content => ({type:'tool_use',id:'todo',name:'TodoWrite',input:{todos:[{content,status:'pending'}]}});
+          send({type:'assistant',message:{content:[todo('Check files')]}});
+          send({type:'assistant',parent_tool_use_id:'child',message:{content:[todo('Child task')]}});
+        }
         send({type:'result',subtype:'success',session_id:'${thread}',result:'response'});
       }
     `,
@@ -61,6 +67,8 @@ test('an ACP client resumes a native session and receives only new message chunk
         prompt: [{ type: 'text', text: 'continue' }],
       });
       assert.equal(result.stopReason, 'end_turn');
+      const plans = updates.filter(p => p.update.sessionUpdate === 'plan').map(p => p.update.entries);
+      assert.deepEqual(plans, engine === 'deepseek' ? [] : [[{content:'Check files', status:'pending', priority:'medium'}]]);
       assert.deepEqual(
         updates
           .filter((p) => p.update.sessionUpdate === 'agent_message_chunk')
@@ -71,6 +79,23 @@ test('an ACP client resumes a native session and receives only new message chunk
       peer.close();
     }
   }
+});
+
+test('an oversized engine output line fails its turn before another record is accepted', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarscase-line-limit-'));
+  const store = new Workspace(root);
+  t.after(async () => {
+    store.close();
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 });
+  });
+  const script = "process.stdin.resume(); process.stdout.write(Buffer.alloc(16 * 1024 * 1024 + 1, 120)); console.log(); console.log(JSON.stringify({type:'result',result:'ignored'}))";
+  const runner = new Runner(store, () => ({ file: process.execPath, prefix: ['-e', script, '--'] }));
+  const task = store.createChat('oversized', 'claude').id;
+  runner.submit(task, 'hello');
+  const deadline = Date.now() + 15000;
+  while (runner.latest(task).state === 'running' && Date.now() < deadline) await delay(20);
+  assert.equal(runner.latest(task).state, 'failed');
+  assert.match(runner.latest(task).detail, /16 MiB/);
 });
 
 test('cancelling an ACP turn stops its process and holds the next queued message', async (t) => {

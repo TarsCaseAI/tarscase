@@ -1,10 +1,10 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, nativeTheme, clipboard, net, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, ipcMain, dialog, nativeTheme, clipboard, net, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { desktopLink } = require('./desktop-link.cjs');
 const { loadTheme, saveTheme } = require('./appearance.cjs');
 const { randomUUID } = require('node:crypto');
-const { parseSessionLink, launchLink } = require('./session-link.cjs');
+const { sessionLink, parseSessionLink, launchLink } = require('./session-link.cjs');
 const { createUpdateChecker } = require('./app-updates.cjs');
 const { createForecastReader } = require('./reset-forecast.cjs');
 
@@ -58,10 +58,45 @@ function startDesktop() {
       throw Error('桌面窗口已关闭。');
     },
     (name) => {
-      if (name === 'accountChanged')
-        for (const win of windows.keys()) win.webContents.send('studio:accountChanged');
+      if (name === 'accountChanged') {
+        accountGeneration++;
+        for (const notification of notifications) notification.close();
+        notifications.clear();
+        for (const [win, view] of windows) {
+          view.viewing = null;
+          win.webContents.send('studio:accountChanged');
+        }
+      }
+      if (name?.attention) initialized.then(() => showAttention(name.attention));
     },
   );
+  const notifications = new Set();
+  let accountGeneration = 0;
+  const attentionCopy = { failed: '执行失败', approval: '需要授权', question: '需要回答' };
+  function showAttention({ task, title, kind, text }) {
+    if (!Notification.isSupported()) return;
+    const generation = accountGeneration;
+    for (const [win, view] of windows)
+      if (win.isFocused() && view.viewing === task) return;
+    const excerpt = kind === 'approval' || kind === 'question' ? '' : text;
+    const notification = new Notification({
+      title: title?.trim() || '未命名对话',
+      body: [attentionCopy[kind], excerpt].filter(Boolean).join('\n') || '打开对话查看结果',
+    });
+    notifications.add(notification);
+    notification.once('close', () => notifications.delete(notification));
+    notification.once('click', () => {
+      notifications.delete(notification);
+      if (generation !== accountGeneration) return;
+      const win = primaryWindow || windows.keys().next().value;
+      if (!win || win.isDestroyed()) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      win.webContents.send('studio:openTask', sessionLink(task));
+    });
+    notification.show();
+  }
   process.once('disconnect', () => app.quit());
   app.on('before-quit', () => { quitting = true; });
   app.on('window-all-closed', () => app.quit());
@@ -96,6 +131,10 @@ function startDesktop() {
         return;
       }
       if (method === 'windowConversation') return windows.get(win);
+      if (method === 'viewingTask') {
+        windows.get(win).viewing = args[0] ?? null;
+        return;
+      }
       if (method === 'openConversationWindow') {
         parseSessionLink(args[0]);
         createWindow(args[0]);

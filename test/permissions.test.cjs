@@ -50,6 +50,7 @@ test('Codex pauses for a decision and applies the queued mode on resume', async 
         return send({ id, result: { thread, model: params.model || 'model-one', approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer, sandbox: {type} } });
       }
       if (method === 'turn/start') {
+        send({method:'turn/plan/updated',params:{threadId:thread.id,plan:[{step:'Check status',status:'inProgress'}]}});
         if (params.input[0].text === 'second') {
           assert.equal(threadMethod, 'thread/resume');
           assert.equal(params.threadId, thread.id);
@@ -83,6 +84,7 @@ test('Codex pauses for a decision and applies the queued mode on resume', async 
   runner.submit(task, 'third', [], randomUUID(), 'auto');
   const approval = await until(() => runner.output(task).approval);
   assert.match(approval.detail, /git status/);
+  assert.deepEqual(runner.timeline(task)[0].plan, [{content:'Check status', status:'in_progress'}]);
   assert.equal(runner.output(task).lastModel, 'model-two');
   assert.equal(runner.output(task, null, { summary: true }).runningModel, 'model-one');
   assert.equal(runner.timeline(task)[0].tools[0].approval, 'waiting');

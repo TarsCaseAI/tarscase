@@ -59,15 +59,19 @@ async function queueFixture(t, native) {
 
 test('a queued follow-up reuses Codex and idle collection only counts time after the latest turn', async t => {
   const { runner, task, send, prompts, processes, finish } = await queueFixture(t, true);
+  const notifications = [];
+  runner.onAttention = event => notifications.push(event.kind);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   send('queued follow-up');
   finish();
   await until(() => prompts.length === 2);
+  assert.deepEqual(notifications, []);
   t.mock.timers.tick(21 * 60_000);
   assert.equal(processes.length, 1);
   assert.equal(processes[0].closed, false);
   finish();
   await until(() => runner.latest(task).state === 'done');
+  assert.deepEqual(notifications, ['done']);
   t.mock.timers.tick(19 * 60_000);
   assert.equal(processes[0].closed, false);
   t.mock.timers.tick(60_000);
@@ -79,6 +83,42 @@ test('a queued follow-up reuses Codex and idle collection only counts time after
   await until(() => runner.latest(task).state === 'done');
   runner.pauseQueues();
   assert.equal(processes[1].closed, true);
+});
+
+test('a turn records its latest plan and announces completion with the final reply', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tarscase-plan-'));
+  const store = new Workspace(root);
+  const task = store.createChat('计划').id;
+  const adapter = agent({ name: 'plan-test' })
+    .onRequest('initialize', () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} }))
+    .onRequest('session/new', () => ({ sessionId: task }))
+    .onRequest('session/set_mode', () => ({}))
+    .onRequest('session/prompt', async ({ client }) => {
+      const update = (value) => client.notify('session/update', { sessionId: task, update: value });
+      await update({ sessionUpdate: 'plan', entries: [{ content: '读代码', status: 'in_progress', priority: 'high' }] });
+      await update({ sessionUpdate: 'plan', entries: [
+        { content: '读代码', status: 'completed', priority: 'high' },
+        { content: '改代码', status: 'in_progress', priority: 'high' },
+      ] });
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已经改好了。' } });
+      return { stopReason: 'end_turn' };
+    });
+  t.mock.method(managed, 'transport', () => ({ stream: adapter, logTo() {}, alive: () => true, close() {} }));
+  const runner = new Runner(store, () => ({ managed: true }));
+  const events = [];
+  runner.onAttention = (event) => events.push(event);
+  t.after(() => {
+    runner.dropIdleCodex();
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  runner.submit(task, 'hello', [], undefined, 'ask', null);
+  await until(() => runner.latest(task)?.state === 'done');
+  assert.deepEqual(runner.timeline(task)[0].plan, [
+    { content: '读代码', status: 'completed' },
+    { content: '改代码', status: 'in_progress' },
+  ]);
+  assert.deepEqual(events, [{ task, project: null, title: '计划', kind: 'done', text: '已经改好了。' }]);
 });
 
 async function until(check) {
