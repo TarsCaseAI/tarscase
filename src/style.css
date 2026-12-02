@@ -1850,6 +1850,7 @@ select option {
   white-space: pre;
   overflow-wrap: normal;
 }
+#questionBox,
 #pendingBox,
 #approvalBox {
   border: 1px solid var(--edge);
@@ -1859,6 +1860,24 @@ select option {
   margin-bottom: 6px;
   font-size: 12px;
 }
+#questionBox { padding: 10px 12px; }
+#questionFields { max-height: 32vh; overflow: auto; }
+#questionFields fieldset { margin: 0 0 6px; padding: 0; border: 0; min-width: 0; }
+#questionFields legend { font-weight: 600; margin-bottom: 5px; overflow-wrap: anywhere; }
+#questionFields label {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 4px 6px;
+  cursor: pointer;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+#questionFields label:hover { background: var(--hover); }
+#questionFields label:has(:checked) { background: var(--selected); }
+#questionFields small { display: block; color: var(--muted); }
+#questionFields input:not([type=radio]) { width: 100%; margin: 3px 0; box-sizing: border-box; }
+.question-actions { display: flex; justify-content: flex-end; gap: 6px; }
 #pendingBox ol,
 #reviewFiles {
   max-height: 16vh;

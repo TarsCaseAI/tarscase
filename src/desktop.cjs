@@ -115,7 +115,7 @@ function startDesktop() {
       try {
         const result = await link.call(method, ...args);
         if (editing && method !== 'beginQueueEdit') editors.delete(args[1]);
-        if (['submitComposer','run','renameMachine','saveDevice','updateProject','removeProject','archiveProject','renameTask','setArchived','setTaskFlag'].includes(method))
+        if (['submitComposer','run','answerQuestion','renameMachine','saveDevice','updateProject','removeProject','archiveProject','renameTask','setArchived','setTaskFlag'].includes(method))
           for (const peer of windows.keys())
             if (peer !== win) peer.webContents.send('studio:sidebarChanged');
         return result;

@@ -6,6 +6,7 @@ const chatImages = require('./chat-images.cjs');
 const { kinds, validatePermission, readModelOptions, engineId } = require('./engines.cjs');
 const { createEngineAgent } = require('./acp-agent.cjs');
 const { AcpTurn } = require('./acp-client.cjs');
+const { readAnswers } = require('./questions.cjs');
 const { startChanges, finishChanges, lineCounts } = require('./turn-changes.cjs');
 const { visibleRuns, historyPrompt } = require('./conversation-fork.cjs');
 
@@ -86,6 +87,9 @@ class Runner {
         kind TEXT, status TEXT, approval TEXT, detail TEXT, after_message INTEGER, PRIMARY KEY(run,item)
       );
       CREATE INDEX IF NOT EXISTS run_tools_run ON run_tools(run);
+      CREATE TABLE IF NOT EXISTS deferred_questions (
+        run TEXT NOT NULL REFERENCES runs(id), id TEXT NOT NULL, form TEXT NOT NULL, PRIMARY KEY(run,id)
+      );
       CREATE TABLE IF NOT EXISTS run_changes (
         run TEXT NOT NULL REFERENCES runs(id), path TEXT NOT NULL, patch TEXT NOT NULL,
         PRIMARY KEY(run,path)
@@ -748,6 +752,10 @@ class Runner {
             'UPDATE runs SET state=?,detail=?,ended=?,pid=NULL WHERE id=? AND state=? RETURNING task',
           )
           .get(state, detail, Date.now(), id, 'running');
+        if (row && state === 'done') {
+          for (const form of this.sessions.get(id)?.deferredQuestions || [])
+            this.db.prepare('INSERT INTO deferred_questions(run,id,form) VALUES(?,?,?)').run(id, form.id, JSON.stringify(form));
+        }
         this.db.exec('RELEASE finish_run');
       } catch (e) {
         // SQLITE_FULL can already have rolled back the transaction.
@@ -788,6 +796,20 @@ class Runner {
     if (!session || typeof allow !== 'boolean' || this.status(task)?.id !== run)
       throw Error('这项批准请求已结束。');
     session.answer(id, allow);
+  }
+  answerQuestion(task, run, id, values, followUp = false, permission = null, options = null) {
+    const latest = this.status(task, true);
+    if (!latest || latest.id !== run) throw Error('这条提问已结束。');
+    const session = this.sessions.get(run);
+    if (session && !followUp) return session.answerQuestion(id, values);
+    const saved = latest.state === 'done' && followUp === true &&
+      this.db.prepare('SELECT form FROM deferred_questions WHERE run=? AND id=?').get(run, id);
+    if (!saved) throw Error('提问状态已变化，请重新查看。');
+    if (values !== null) {
+      const { text } = readAnswers(JSON.parse(saved.form), values);
+      this.submit(task, text, [], id, permission, options);
+    }
+    this.db.prepare('DELETE FROM deferred_questions WHERE run=? AND id=?').run(run, id);
   }
   images(task, run) {
     if (
@@ -853,6 +875,7 @@ class Runner {
         )
           throw Error('这条消息已开始或已撤回。');
         this.workspace.reopen(taskId);
+        if (previous) this.db.prepare('DELETE FROM deferred_questions WHERE run=?').run(previous.id);
         if (options?.model)
           this.db.prepare("UPDATE task_models SET model=? WHERE task=? AND model=''").run(options.model, taskId);
         this.db
@@ -1001,6 +1024,9 @@ class Runner {
             .get(task, runId);
     if (runId != null && !run) throw new Error('当前任务没有这条运行记录。');
     const session = this.sessions.get(latest?.id);
+    const deferred = latest?.state === 'done' &&
+      this.db.prepare('SELECT id,form FROM deferred_questions WHERE run=? ORDER BY rowid LIMIT 1').get(latest.id);
+    const question = session?.question;
     const activity =
       latest?.state === 'running'
         ? this.unwritten.has(latest.id)
@@ -1011,9 +1037,11 @@ class Runner {
               ? '正在取消'
               : session.approval
                 ? '等待批准'
-                : Date.now() - session.lastEvent > 120000
-                  ? '引擎已超过两分钟没有更新'
-                  : '运行中'
+                : question && !question.async
+                  ? '等待回答'
+                  : Date.now() - session.lastEvent > 120000
+                    ? '引擎已超过两分钟没有更新'
+                    : '运行中'
         : null;
     const pair = this.pair.view(task);
     const cursor =
@@ -1023,6 +1051,7 @@ class Runner {
         latest?.id,
         latest?.revision,
         session?.approval?.id,
+        question?.id || deferred?.id,
         !!session?.prompting,
         this.handoffs.get(task),
         activity,
@@ -1041,6 +1070,7 @@ class Runner {
       latestId: latest?.id,
       timelineCursor: latest && latest.id + ':' + latest.revision,
       approval: this.sessions.get(latest?.id)?.approval,
+      question: question || (deferred ? { ...JSON.parse(deferred.form), followUp: true } : undefined),
       pending: this.pending(task).map((item, index) => ({
         ...item,
         steerMode: session?.steerMode(item, index === 0) ?? null,

@@ -252,6 +252,14 @@
       </section>
       <div class="composer-dock">
         <div class="conversation-column">
+          <form id="questionBox" aria-label="待回答的问题" hidden>
+            <strong id="questionTitle" hidden></strong>
+            <div id="questionFields"></div>
+            <div class="question-actions">
+              <button type="button" id="skipQuestion">跳过</button>
+              <button type="submit" id="sendAnswer" disabled>提交回答</button>
+            </div>
+          </form>
           <section id="approvalBox" aria-label="待批准的操作" hidden>
             <strong id="approvalTitle"></strong>
             <pre id="approvalDetail" tabindex="0"></pre>
@@ -814,6 +822,7 @@
       </div>
     </dialog>
     <script src="ui.js"></script>
+    <script src="question-ui.js"></script>
     <script src="chat-images.js"></script>
     <script src="../node_modules/markdown-it/dist/browser/markdown-it.umd.min.js"></script>
     <script src="markdown.js"></script>

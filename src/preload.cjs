@@ -79,6 +79,7 @@ const channels = [
   'submitComposer',
   'run',
   'answerApproval',
+  'answerQuestion',
   'timeline',
   'reconnectTask',
   'turnPatch',

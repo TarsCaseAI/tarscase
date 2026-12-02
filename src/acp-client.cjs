@@ -2,11 +2,12 @@ const { client, PROTOCOL_VERSION } = require('@agentclientprotocol/sdk');
 const { randomUUID } = require('node:crypto');
 const { catalogMethod, createEngineAgent } = require('./acp-agent.cjs');
 const managedCodex = require('./managed-codex.cjs');
+const { readQuestionForm, readAnswers } = require('./questions.cjs');
 
-async function initialize(agent) {
+async function initialize(agent, clientCapabilities = {}) {
   const result = await agent.request('initialize', {
     protocolVersion: PROTOCOL_VERSION,
-    clientCapabilities: {},
+    clientCapabilities,
     clientInfo: {
       name: 'tarscase',
       version: require('../package.json').version,
@@ -83,9 +84,12 @@ class AcpTurn {
     this.onCapabilities = onCapabilities;
     this.lastEvent = Date.now();
     this.pending = new Map();
+    this.questions = new Map();
+    this.deferredQuestions = [];
     this.steerRequests = new Set();
     this.cancelled = false;
     this.connection = client({ name: 'tarscase' })
+      .onRequest('elicitation/create', context => this.requestQuestion(context))
       .onRequest('session/request_permission', (context) =>
         this.requestPermission(context),
       )
@@ -101,6 +105,12 @@ class AcpTurn {
         )
           return;
         this.lastEvent = Date.now();
+        if (update.sessionUpdate === 'notice') {
+          const text = update.title === 'Answer not sent'
+            ? '这次回答未送达。请在对话中重新发送。'
+            : [update.title, update.description].filter(Boolean).join('\n');
+          onText(randomUUID(), text, 'commentary');
+        }
         if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate))
           onTool(update);
         if (
@@ -116,6 +126,36 @@ class AcpTurn {
   }
   get approval() {
     return this.pending.values().next().value?.view;
+  }
+  get question() {
+    return this.questions.values().next().value?.form;
+  }
+  requestQuestion({ params, signal }) {
+    if (!this.prompting || this.cancelled || signal.aborted || params.sessionId !== this.sessionId)
+      return { action: 'cancel' };
+    const form = readQuestionForm(params);
+    if (!form) return { action: 'decline' };
+    form.id = randomUUID();
+    return new Promise(resolve => {
+      const finish = response => {
+        signal.removeEventListener('abort', abort);
+        this.questions.delete(form.id);
+        resolve(response);
+      };
+      const abort = () => {
+        finish({ action: 'cancel' });
+        if (form.async && !this.cancelled && !form.fields.some(field => field.secret))
+          this.deferredQuestions.push(form);
+      };
+      this.questions.set(form.id, { form, abort, finish });
+      signal.addEventListener('abort', abort, { once: true });
+    });
+  }
+  answerQuestion(id, values) {
+    const request = this.questions.get(id);
+    if (!request) throw Error('这条提问已结束，请查看最新状态。');
+    request.finish(values === null ? { action: 'cancel' } :
+      { action: 'accept', content: readAnswers(request.form, values).content });
   }
   requestPermission({ params, signal }) {
     const cancelled = { outcome: { outcome: 'cancelled' } };
@@ -209,7 +249,8 @@ class AcpTurn {
   async run(task, resume, prompt, permission, options) {
     const agent = this.connection.agent;
     try {
-      const caps = await initialize(agent);
+      const caps = await initialize(agent, this.external && !this.external.native
+        ? { elicitation: { form: {} }, session: { notices: {} } } : {});
       const steer = caps?._meta?.lody?.steering;
       this.nativeSteer = steer?.version === 1 && steer.transport === 'request' &&
         steer.upstreamTurn === 'same' && steer.configPolicy === 'active';
@@ -328,6 +369,7 @@ class AcpTurn {
       this.prompting = false;
       if (this.steerRequests.size) await Promise.allSettled(this.steerRequests);
       for (const request of this.pending.values()) request.abort();
+      for (const request of this.questions.values()) request.abort();
       this.connection.close();
       this.external?.close();
     }
@@ -335,6 +377,7 @@ class AcpTurn {
   cancel() {
     this.cancelled = true;
     for (const request of this.pending.values()) request.abort();
+    for (const request of this.questions.values()) request.abort();
     if (this.external) {
       if (!this.prompting) return this.external.close();
       this.cancelTimer ||= setTimeout(() => this.external.close(), 5000);

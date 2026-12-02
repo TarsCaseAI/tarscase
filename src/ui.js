@@ -278,6 +278,7 @@ async function refreshOutput() {
   queuedInputs = data.pending || [];
   modelPicker.restore(data.modelOptions, data.lastModel);
   showApproval(id, data.latestId, data.approval);
+  questionView.render(id, data.latestId, data.question);
   pendingView.render(id, queuedInputs, data.running ? data.latestId : null, data.queueError);
   runInfo = data.run;
   if (runInfo) runInfo.activity = data.activity;
@@ -501,6 +502,7 @@ function selectDraft(key, submission) {
   $('pairEnabled').checked = false;
   showPermissionMode(draft?.permission ?? submission?.permission);
   $('approvalBox').hidden = true;
+  questionView.render(null);
   chatImages.select(key);
 }
 function showRemote(device, group = deviceSettings.ordinary, remoteTask = null) {

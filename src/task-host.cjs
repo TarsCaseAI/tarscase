@@ -660,6 +660,9 @@ else {
     bind('answerApproval', ({ runner }, task, run, id, allow) =>
       runner.answerApproval(task, run, id, allow),
     );
+    bind('answerQuestion', ({ runner }, task, run, id, values, followUp, permission, options) =>
+      runner.answerQuestion(task, run, id, values, followUp, permission, options),
+    );
     bind('timeline', ({ runner }, task, before) =>
       runner.timeline(task, before),
     );
