@@ -21,6 +21,8 @@
 
 多机器以 Lody 的设备身份、所属用户和在线状态为参考，同账号的远端项目和对话按设备分组。[Lody 机器登记](https://github.com/LodyAI/Lody/blob/2977bb6d533c21e6431b28637e8751539db9af9d/apps/cli/src/lib/message-handler.ts)
 
+iOS 客户端采用 Innei 发起的 `lody-ios` 原生方案。聊天界面和导航优先复用其 Swift/UIKit 实现，设备、会话与审批接入 tarscase 的设备目录，Agent 和 Git 继续在所选电脑上运行。复用上游源码时遵循 AGPL-3.0-only，并保留第三方组件的许可声明。[原生客户端架构](https://github.com/LodyAI/lody-ios/blob/81dc325ff105ae7ded322fe86e6b4fa67e865557/README.md#architecture) · [上游许可](https://github.com/LodyAI/lody-ios/blob/81dc325ff105ae7ded322fe86e6b4fa67e865557/LICENSE)
+
 ## 视觉设计参考
 
 tarscase 的名字来自电影《星际穿越》中的两台智能机器人 TARS 和 CASE。设计界面、应用图标和品牌图形时，可参考它们的分段矩形结构、金属表面和不同姿态。
